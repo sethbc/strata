@@ -9,7 +9,9 @@ usage: python3 -I send.py <dir> <pre.tsv> <burst.tsv> [--label L] [--settle S]
   /loss/zero, the burst, S seconds of settling (8), /loss/read, and prints
   one line "== L: sent, received, lost, drops", the read, and, when
   <burst>-lua.txt is there (capture.lua's), one line "voices: ..." comparing
-  each voice's source and running state in the engine with Lua's. Each
+  each voice's source and running state in the engine with Lua's; a voice
+  Lua holds that the read leaves out, or a read that never came back, is
+  reported, never "as Lua holds them" (#2047). Each
   loadBuffer loads <dir>/audio/<the file's name> (run.sh copies cuts' audio
   there)."""
 import os, socket, struct, sys, time
@@ -46,23 +48,30 @@ def drops(port):
             return int(fields[-1])
     return None
 
+# what main() prints for a read that never came back
+NO_READ = "(no read)"
+
 def compare_voices(text, lua_path):
     """The engine's per-voice source and running state (the read's voice
     lines) against what Lua holds (capture.lua's <burst>-lua.txt), with each
     running voice's synths: a synth-source voice has a voice synth and a
-    grain synth, any other source a grain synth only."""
+    grain synth, any other source a grain synth only. Every voice Lua holds
+    needs a line in the read (#2047): a read that never came back, or lists
+    no voice, is "voices: not read (...)", and a voice it leaves out is
+    "voice <n> missing from the read", never "as Lua holds them"."""
     if not os.path.exists(lua_path):
         return None
     lua = {}
     for line in open(lua_path):
         f = line.split()
         lua[int(f[1])] = (f[3], f[5] == "1")
-    wrong = []
+    wrong, seen = [], set()
     for line in text.splitlines():
         f = line.split()
         if len(f) < 12 or f[0] != "voice":
             continue
         voice, source, running = int(f[1]), f[3], f[5] == "true"
+        seen.add(voice)
         voice_synth, grain_synth = f[7] == "true", f[9] == "true"
         want_source, want_running = lua.get(voice, ("none", False))
         if want_source != "none" and source != str(int(float(want_source))):
@@ -71,6 +80,11 @@ def compare_voices(text, lua_path):
             wrong.append("voice %d running %s, Lua's %s" % (voice + 1, running, want_running))
         if want_running and (not grain_synth or voice_synth != (source == "0")):
             wrong.append("voice %d synths: voice %s grain %s on source %s" % (voice + 1, voice_synth, grain_synth, source))
+    if not seen:
+        return "voices: not read (%s)" % ("no read came back" if text == NO_READ else "the read lists no voice")
+    for voice in sorted(lua):
+        if voice not in seen:
+            wrong.append("voice %d missing from the read" % (voice + 1))
     return "voices: as Lua holds them" if not wrong else "voices: " + "; ".join(wrong)
 
 def option(name, default):
@@ -108,7 +122,7 @@ def main():
         time.sleep(0.1)
     time.sleep(0.2)
     after = drops(port)
-    text = open(path).read() if os.path.exists(path) else "(no read)"
+    text = open(path).read() if os.path.exists(path) else NO_READ
     received = 0
     for line in text.splitlines():
         if line.startswith("count lua "): received = int(line.split()[2])
