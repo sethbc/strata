@@ -1599,6 +1599,170 @@ for _, case in ipairs({ { outcome = "unreadable", text = "garbage" },
   end)
 end
 
+-- #2079: the refusal above is decided again from the player's files at each
+-- start, never from a marker whose clearing could not be written. After the
+-- first refusal the scenes file is kept aside (scenes.data.kept) and the
+-- session's cleanup writes an empty live file, so the kept copy is what
+-- still says the player has scenes.
+-- A data folder holding scenes.data with text in it and factory.data with
+-- dusk pending; marker_writes "fail" puts a folder at factory.data.part,
+-- so every marker write is refused (#1916's way)
+local function pending_over_scenes(text, marker_writes)
+  local first = load_strata()
+  cleanup()
+  util.make_dir(first.data_dir .. "strata/")
+  write_text(first.data_dir .. "strata/scenes.data", text)
+  write_text(first.data_dir .. "strata/factory.data", h.tabutil_text({ version = 1, pending = "dusk", loaded = {} }))
+  if marker_writes == "fail" then util.make_dir(first.data_dir .. "strata/factory.data.part") end
+  return first
+end
+
+-- One start over first's data folder and the script folder dir (a new copy
+-- when nil): the player's sound (v1_grain_size 0.2) set as it comes up, 2 s
+-- run, then cleanup(), unless opts.before_cleanup (given the context and S)
+-- runs first. What the start did: {outcome, loading, first_run, grain_size,
+-- pending (the marker's after the 2 s), dir}
+local function start_over(first, dir, opts)
+  opts = opts or {}
+  local context, S, script = session({ first_run = true, unstarted = true, data_subdir = folder_of(first),
+    script_dir = dir })
+  local did = { outcome = S.scene_file.start_outcome, loading = factory().loading(), first_run = factory().first_run(),
+    dir = script }
+  params:set("v1_grain_size", 0.2)
+  context.clock.run_for(2)
+  context.clock.take_errors()
+  did.grain_size = params:get("v1_grain_size")
+  local held = marker(context)
+  did.pending = held and held.pending
+  if opts.before_cleanup then opts.before_cleanup(context, S) end
+  cleanup()
+  return did
+end
+
+local function assert_refused(did, why)
+  assert_true(not did.loading, why .. ": no load")
+  assert_equal(did.first_run, "none", why .. ": no first run")
+  assert_near(did.grain_size, 0.2, 1e-9, why .. ": the player's grain size stays")
+end
+
+for _, case in ipairs({ { outcome = "unreadable", text = "garbage" },
+  { outcome = "older", text = h.tabutil_text({ scenes = {} }) } }) do
+  test("a pending first run refused over a scenes file read as " .. case.outcome
+    .. " is refused at every start while the marker cannot be written", function()
+    local first = pending_over_scenes(case.text, "fail")
+    local kept = first.data_dir .. "strata/scenes.data.kept"
+    local did = start_over(first)
+    assert_equal(did.outcome, case.outcome, "start 1 read the file as " .. case.outcome)
+    assert_refused(did, "start 1")
+    assert_equal(did.pending, "dusk", "start 1: pending could not be cleared")
+    for start = 2, 3 do
+      did = start_over(first, did.dir)
+      assert_equal(did.outcome, "loaded", "start " .. start .. " read the empty file cleanup wrote")
+      assert_refused(did, "start " .. start)
+      assert_equal(did.pending, "dusk", "start " .. start .. ": pending still on the card")
+    end
+    assert_equal(file_text(kept), case.text, "the kept copy intact")
+    assert_true(not util.file_exists(first.data_dir .. "strata/scenes.data.bak"), "no load's backup made")
+  end)
+end
+
+test("a pending first run refused while the marker cannot be written is cleared once it can be", function()
+  local first = pending_over_scenes("garbage", "fail")
+  local did = start_over(first)
+  assert_refused(did, "start 1")
+  assert_equal(did.pending, "dusk", "start 1: pending could not be cleared")
+  assert_true(os.remove(first.data_dir .. "strata/factory.data.part"), "the marker can be written again")
+  did = start_over(first, did.dir)
+  assert_refused(did, "start 2")
+  assert_equal(did.pending, nil, "start 2: pending cleared")
+  did = start_over(first, did.dir)
+  assert_refused(did, "start 3")
+  assert_equal(did.pending, nil, "start 3: nothing pending")
+end)
+
+-- the player's scenes back in a readable file (the kept copy put back as
+-- the session's save, holding a scene of theirs): still refused
+test("a pending first run stays refused once the player's scenes file reads again", function()
+  local first = pending_over_scenes("garbage", "fail")
+  local kept = first.data_dir .. "strata/scenes.data.kept"
+  local did = start_over(first, nil, { before_cleanup = function(_, S)
+    run_voices({ 5 })
+    capture_scene(5)
+    S.scenes[5].name = "mine"
+  end })
+  assert_refused(did, "start 1")
+  assert_true(os.remove(kept), "the player removes the kept copy: the live file holds their scenes")
+  local held
+  did = start_over(first, did.dir, { before_cleanup = function(_, S) held = S.scenes[5].name end })
+  assert_equal(did.outcome, "loaded", "start 2 read the scenes file")
+  assert_refused(did, "start 2")
+  assert_equal(held, "mine", "the player's scene stays")
+  assert_equal(did.pending, "dusk", "start 2: pending still on the card")
+end)
+
+-- the player deletes the kept copy and has no scenes: the card is then as an
+-- interrupted first run leaves it (pending, an empty scenes file), so the
+-- load runs, as it must for that first run
+test("a pending first run refused over an unreadable file loads once the player deletes it and has no scenes", function()
+  local first = pending_over_scenes("garbage", "fail")
+  local did = start_over(first)
+  assert_refused(did, "start 1")
+  assert_true(os.remove(first.data_dir .. "strata/scenes.data.kept"), "the player deletes the unreadable file")
+  did = start_over(first, did.dir)
+  assert_equal(did.outcome, "loaded", "start 2 read the empty file cleanup wrote")
+  assert_true(did.loading, "start 2 runs the pending load")
+  assert_near(did.grain_size, 0.31, 1e-9, "the set's sound")
+end)
+
+-- every write in the data folder refused (a read-only card): the unreadable
+-- file cannot be moved, so each start reads it again and refuses
+test("a pending first run over an unreadable scenes file never loads in a read-only data folder", function()
+  local first = pending_over_scenes("garbage")
+  local folder = first.data_dir .. "strata/"
+  local inside = function(name) return tostring(name):sub(1, #folder) == folder end
+  local real_open, real_rename, real_remove = io.open, os.rename, os.remove
+  io.open = function(name, mode)
+    if tostring(mode):find("[wa+]") and inside(name) then return nil, name .. ": Read-only file system", 30 end
+    return real_open(name, mode)
+  end
+  os.rename = function(from, to)
+    if inside(from) or inside(to) then return nil, from .. ": Read-only file system", 30 end
+    return real_rename(from, to)
+  end
+  os.remove = function(name)
+    if inside(name) then return nil, name .. ": Read-only file system", 30 end
+    return real_remove(name)
+  end
+  local ran, failure = pcall(function()
+    local did
+    for start = 1, 3 do
+      did = start_over(first, did and did.dir)
+      assert_equal(did.outcome, "unreadable", "start " .. start .. " read the file in place")
+      assert_refused(did, "start " .. start)
+      assert_equal(did.pending, "dusk", "start " .. start .. ": pending as it was")
+    end
+  end)
+  io.open, os.rename, os.remove = real_open, real_rename, real_remove
+  if not ran then error(failure, 0) end
+  assert_equal(file_text(folder .. "scenes.data"), "garbage", "the player's file as it was")
+end)
+
+-- a first run never starts where a start finding it pending would refuse it:
+-- a kept scenes copy is the player's scenes, the live file missing or not
+test("a kept scenes copy is no first run", function()
+  local first = load_strata()
+  cleanup()
+  util.make_dir(first.data_dir .. "strata/")
+  os.remove(first.data_dir .. "strata/scenes.data")  -- the one cleanup wrote
+  write_text(first.data_dir .. "strata/scenes.data.kept.2", "garbage")
+  local context, S = session({ first_run = true, unstarted = true, data_subdir = folder_of(first) })
+  assert_equal(S.scene_file.start_outcome, "missing", "no live scenes file")
+  assert_true(not factory().loading(), "no load")
+  assert_equal(factory().first_run(), "none")
+  assert_equal(marker(context).pending, nil, "nothing pending")
+  assert_equal(next(marker(context).loaded), nil, "loaded = {}")
+end)
+
 -- a pin: the voices start as before 4.0
 test("a start with no first run reports none and starts voices 1 and 2", function()
   local context = session({ unstarted = true })
