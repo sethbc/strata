@@ -91,6 +91,11 @@ test("sync_check fails on every way to the engine through the globals' table (#1
     'local P = package.loaded["_G"]',
     "local m = require('core/engine')",
     "local function k(_ENV) return voiceOff end",
+    -- round 1: the environment functions return or replace the globals' table
+    "getfenv().engine.voiceOn(1)",
+    "local env = getfenv(2)",
+    "setfenv(1, {})",
+    "local L = package.loaded._G",
   }
   local lua_sources, sc_source = read_lua_sources(), engine_sources()
   local missed = {}
@@ -102,12 +107,24 @@ test("sync_check fails on every way to the engine through the globals' table (#1
   end
   assert_equal(table.concat(missed, " | "), "", "the whole check fails on each planted line")
   local allowed = table.concat({ "-- _G.engine.voiceOff(0); _ENV.engine", 'local s = "_G.engine"; local t = "the _ENV"',
-    "local u = my_G.engine; local v = _G_x; local w = _G.print; _G.answer = 1", "engine.voiceOff(0)" }, "\n")
+    "local u = my_G.engine; local v = _G_x; local w = _G.print; _G.answer = 1", "engine.voiceOff(0)",
+    -- round 1: a field or key named _G is not the globals' table (but package.loaded's)
+    "x._G = 1; local y = t._G; local z = { _G = 1 }; local q = t : _G", "local fenv = my.getfenv; local o = { getfenv = 1 }" }, "\n")
   local problems = sync_check.lua_reference_problems(allowed, "lib/x.lua")
   local reported = {}
   for _, entry in ipairs(problems) do reported[#reported + 1] = entry.line .. ": " .. entry.text end
-  assert_equal(table.concat(reported, "; "), "",
-    "a comment, a string that only mentions it, another name, another global's field and a plain call pass")
+  assert_equal(table.concat(reported, "; "), "", "a comment, a string that only mentions it, another name, another "
+    .. "global's field, a plain call, and a field or key named _G or getfenv pass")
+  -- every refusal says what it found, why, and what to write instead or where the notes say it
+  local unclear = {}
+  for _, text in ipairs(planted) do
+    for _, entry in ipairs(sync_check.lua_reference_problems(text, "lib/x.lua")) do
+      if not (entry.text:find("past the check", 1, true) and entry.text:find("engine-stub-and-sync.md", 1, true)) then
+        unclear[#unclear + 1] = text .. " -> " .. entry.text
+      end
+    end
+  end
+  assert_equal(table.concat(unclear, " | "), "", "each refusal names its reason and the notes")
 end)
 
 test("sync_check accepts a table key or parameter named engine and #engine (#51)", function()
