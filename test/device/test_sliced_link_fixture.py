@@ -528,6 +528,30 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         f.Fixture(rig,'a'*32).__enter__()
         (data/'buf8.peaks').write_text('fixture')
         os._exit(73)
+    if action=='begin-before-keep':  # #2045 round 2: killed after original.json, before keep_files
+        (home/f.norns.RIG_AUDIO).mkdir(parents=True); data.mkdir(parents=True)
+        (data/'buf8.peaks').write_text('player peaks')
+        data.rename(kept); data.mkdir()
+        (data/'buf8.onsets').write_text('first run')
+        def killed(*args, **kwargs):
+            (data/'buf8.peaks').write_text('fixture')
+            os._exit(73)
+        with patch.object(f.norns,'keep_files',side_effect=killed):
+            f.Fixture(rig,'a'*32).__enter__()
+        raise AssertionError('not killed')
+    if action in ('recover-unkept','after-another-unrecorded'):
+        # no backup record and none pending: it kept none, or an earlier step's recovery discarded it
+        restoration=f.recover(rig)
+        assert restoration and restoration['verified'] and restoration['files']=='none pending', restoration
+        assert f.read_owner(rig.device) is None, 'the owner file was left behind'
+        lines=[line for line in logged if 'sliced Link fixture' in line and 'strata-kept-2026-12-06' in line]
+        assert len(lines)==1, logged
+        assert 'discarded' not in lines[0].split(' or ')[0] and 'is discarded' not in lines[0], lines[0]
+        assert 'no side-file backup of its is pending' in lines[0] and 'kept none' in lines[0], lines[0]
+        assert (data/'buf8.peaks').read_text()=='player peaks', 'the player peaks were changed'
+        assert not (data/'buf8.onsets').exists(), 'a first-run file was put in the player folder'
+        assert f.norns.file_transaction(rig,'inspect') is None
+        sys.exit(0)
     if action=='kill-before-save-json':  # #2045: killed between keep_files and file-backup.json
         (home/'first'/'sliced-link'/('a'*32)/'file-backup.json').unlink()
         sys.exit(0)
@@ -593,7 +617,9 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
                        # #2045: the window the side files were kept from is known however early the kill came
                        (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("recover", 0)),
                        (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("another-step", 0),
-                        ("after-another", 0))):
+                        ("after-another-unrecorded", 0)),
+                       # round 2: killed after its receipt, before it kept anything
+                       (("begin-before-keep", 73), ("by-hand", 0), ("recover-unkept", 0))):
             with tempfile.TemporaryDirectory() as home:
                 for phase, code in stages:
                     p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,
