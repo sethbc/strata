@@ -1,9 +1,12 @@
 # Changelog fragments
 
-Each package adds one fragment, the one its brief names:
-`changes/<branch-name>.md`, named for the package's own branch, with one or
-more bullets under `### Added`, `### Changed` and/or `### Fixed` (omit the
-headings it does not use). Write for a user of the script, one line per change.
+Each branch has one fragment, the one its package's brief names:
+`changes/<branch-name>.md`, named for the branch, with one or more bullets
+under `### Added`, `### Changed` and/or `### Fixed` (omit the headings it does
+not use). A package on a new branch adds it; a follow-up package on a branch
+that has already landed adds no second one, but extends that branch's
+fragment (which may already be on `main`) with its own lines. Write for a
+user of the script, one line per change.
 
 ```
 ### Added
@@ -15,7 +18,7 @@ headings it does not use). Write for a user of the script, one line per change.
 
 Work lands in batches (`docs/workflow.md`, Landing in batches): a landing
 pull request carries the fragment of each package it lands, each under its
-package's name, and adds none of its own (its branch, `land/batch-<n>`, has
+branch's name, and adds none of its own (its branch, `land/batch-<n>`, has
 a slash, so it could not name one file here). A pull request that lands no
 package, such as a Dependabot pin move (`docs/checks.md`), carries none.
 

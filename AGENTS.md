@@ -267,7 +267,7 @@ Several pull requests are built at once, often by agents, each in files only its
 - **Registering** is a few lines in the owning module: a page (`docs/notes/lua/ui/pages-and-dispatch.md`), params (`docs/notes/lua/params.md`, Registering params), a start/cleanup step (`docs/notes/lua/state-and-voices.md`), a grid page or layout (`docs/notes/lua/grid/pane.md`), an engine area (`docs/notes/engine/structure.md`, Areas). Never edit `init` or `cleanup()`; `lib/Engine_Strata.sc` only per Areas.
 - **On a conflict in a registration line** (an include, a `UI_PAGES`, `START_ORDER` or `CLEANUP_ORDER` entry, a `register_params` call, a row or rule of this file): keep both, in the order the sequence needs, and rerun the checks; of two `START_ORDER` or `CLEANUP_ORDER` entries on one number, the later takes a free one.
 - **Shared files** (CHANGELOG.md, `docs/status.md`, this file, README.md, `ROADMAP.md`, `docs/history.md`): edit them only where your package needs to. A feature pull request never edits CHANGELOG.md.
-- **Changelog** (`changes/README.md`): each package adds one fragment, `changes/<branch-name>.md`; landing pull requests carry their packages'; the release merges them into CHANGELOG.md.
+- **Changelog** (`changes/README.md`): each branch has one fragment, `changes/<branch-name>.md`; landing pull requests carry their packages'; the release merges them into CHANGELOG.md.
 
 ## Development & Testing
 
