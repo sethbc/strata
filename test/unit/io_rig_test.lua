@@ -184,6 +184,35 @@ test("cleanup after an init stopped before the rig's start step leaves io.data a
   assert_equal(h.file_text(path), before, "cleanup wrote nothing")
 end)
 
+-- #2011: a set made before the rig's start step read io.data (init stopped
+-- at an earlier step, and IO still answers) holds for the session only and
+-- leaves the saved file byte for byte, with one line
+test("a set before the rig's start step read io.data leaves the saved file as it was (#2011)", function()
+  local values = {}
+  for key, value in pairs(DEFAULTS) do values[key] = value end
+  values.e16_port, values.ii_bus = 3, "teletype"
+  local path, saved_context
+  local loaded = pcall(load_strata, { before_init = function(context)
+    with_rig_file({ version = 1, values = values })(context)
+    path, saved_context = rig_path(context), context
+    local S = local_value("S")
+    S.register_start(S.constants.START_ORDER.io_rig - 0.5, function() error("probe: a start step fails") end)
+  end })
+  assert_equal(loaded, false, "init stopped before the rig's start step")
+  local rig = local_value("S").lib.io_rig
+  assert_equal(rig.get("e16_port"), 0, "io.data not read")
+  local before = h.file_text(path)
+  assert_equal(rig.set("osc_port", 9010), true, "the set holds")
+  assert_equal(rig.get("osc_port"), 9010, "for this session")
+  assert_equal(rig.step("faders_port", 2), true, "a step too")
+  assert_equal(h.file_text(path), before, "the saved file as it was: port 3 and teletype kept")
+  local lines = rig_lines(saved_context)
+  assert_equal(#lines, 1, "one line: " .. table.concat(lines, " | "))
+  assert_true(lines[1]:find("^strata: io.data not saved: it was not read at the start") ~= nil, lines[1])
+  pcall(cleanup)
+  assert_equal(h.file_text(path), before, "and cleanup leaves it")
+end)
+
 test("an unreadable or wrong-version io.data is set aside", function()
   local cases = { "return {", "ran_rig_data = true return {}", { version = 2, values = { ii_bus = "strata" } },
     { version = 1, values = { ii_bus = "both" } }, { version = 1, values = { osc_port = 0 } },
