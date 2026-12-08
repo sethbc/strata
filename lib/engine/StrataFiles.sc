@@ -568,13 +568,13 @@
         if ("^strata-save-[A-Za-z0-9]{24}$".matchRegexp(path.basename)
             and: { File.realpath(path.dirname) == this.saveReceiptRoot }) { ^true };
         if (path.toLower.split($/).includesEqual(".strata-wav-writers")) { ^true };
-        if ("(\\.[0-9]+-[0-9]+(-[0-9A-Fa-f]{32})?(\\.(ack|fail))?|(^|/)strata-peaks-mover\\.[0-9]+)\\.part(/|$)".matchRegexp(path)) { ^true };
+        if ("(\\.[0-9]+-[0-9]+(-[0-9A-F]{32})?(\\.(ack|fail))?|(^|/)strata-peaks-mover\\.[0-9]+)\\.part(/|$)".matchRegexp(path)) { ^true };
         // the system temp dir and the memory folder (#1404) hold them
         ^[Platform.defaultTempDir, this.memoryScratchFolder].any({ arg dir;
             temp = dir !? { try { File.realpath(dir) } } !? { arg real; real.withTrailingSlash };
             temp.notNil and: { path.beginsWith(temp) } and: {
                 // (the pid since #1404's review; names before it had none)
-                "^strata-buf[0-9]+-([0-9]+-)?[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-Fa-f]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
+                "^strata-buf[0-9]+-([0-9]+-)?[0-9]+-(onsets[0-9]+|[0-9]+(-[0-9A-F]{32})?)-[LR]\\.wav(/|$)".matchRegexp(path.drop(temp.size))
             }
         })
     }
@@ -607,7 +607,7 @@
             var length = file.length, token;
             if (length > 0 and: { length < 128 }) { token = file.getLine(128) };
             if (token.notNil and: { token.size == length } and: {
-                "^[0-9]+-[0-9]+-[0-9A-Fa-f]{32}$".matchRegexp(token)
+                "^[0-9]+-[0-9]+-[0-9A-F]{32}$".matchRegexp(token)
             }) { token }
         })
     }
@@ -1015,13 +1015,14 @@
     // The .part names Strata gives in the audio folder and its scratch
     // folder: a save's or scratch take's part, <name>.<instanceTag>-
     // <generation>-<wavTag>.part (wavPartToken: the wavTag is always its 32
-    // hexadecimal digits, so a player's x.12-3.part never matches, #1928),
+    // hexadecimal digits, asHexString's, uppercase only, so a player's
+    // x.12-3.part never matches, #1928, nor one with lowercase digits, #2057),
     // and its mover acknowledgment and failure files (.ack.part,
     // .fail.part), and a load snapshot staged in scratchDir,
     // strata-load-<pid>-<instanceTag>.<slot>-<load>-L|R|LR.part. The peaks,
     // onsets and performance parts go to the settings folder
     strataAudioPart { arg name;
-        ^"^.+\\.[0-9]+-[0-9]+-[0-9A-Fa-f]{32}(\\.(ack|fail))?\\.part$".matchRegexp(name)
+        ^"^.+\\.[0-9]+-[0-9]+-[0-9A-F]{32}(\\.(ack|fail))?\\.part$".matchRegexp(name)
             or: { "^strata-load-[0-9]+-[0-9]+\\.[0-9]+-[0-9]+-(L|R|LR)\\.part$".matchRegexp(name) }
     }
 
@@ -1052,7 +1053,7 @@
     }
 
     isMemoryMarker { arg name;
-        ^"^strata-mark-[0-9]+-[0-9A-Fa-f]{32}-[0-9]+$".matchRegexp(name)
+        ^"^strata-mark-[0-9]+-[0-9A-F]{32}-[0-9]+$".matchRegexp(name)
     }
 
     // Keep a live process's files, including this sclang's: another engine
@@ -1061,7 +1062,7 @@
     staleFileOwnerLives { arg path;
         var name = path.basename, parts = name.split($-), pid;
         if (name.beginsWith("strata-load-") or: { name.beginsWith("strata-room-") } or: { this.isMemoryMarker(name) }
-            or: { "^strata-buf[0-9]+-[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+-[0-9A-Fa-f]{32})-[LR]\\.wav$".matchRegexp(name) }) {
+            or: { "^strata-buf[0-9]+-[0-9]+-[0-9]+-(onsets[0-9]+|[0-9]+-[0-9A-F]{32})-[LR]\\.wav$".matchRegexp(name) }) {
             pid = parts[2];
         };
         if (pid.isNil or: { pid.isEmpty } or: { pid.every(_.isDecDigit).not } or: { pid.size > 9 }) { ^false };
@@ -1080,7 +1081,7 @@
         var token, path, receipt;
         if (part.endsWith(".part").not) { ^false };
         token = part.drop(-5).basename.split($.).last;
-        if ("^[0-9]+-[0-9]+-[0-9A-Fa-f]{32}$".matchRegexp(token).not) { ^false };
+        if ("^[0-9]+-[0-9]+-[0-9A-F]{32}$".matchRegexp(token).not) { ^false };
         path = part.drop((token.size + 6).neg);
         receipt = this.wavReceipt(path);
         ^try {

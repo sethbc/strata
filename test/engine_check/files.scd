@@ -102,9 +102,9 @@ var checkStaleTempFiles = {
     names.do({ arg path; File.delete(path) });
     unreadable = scratchRoot +/+ "unsearchable/";
     File.mkdir(unreadable);
-    File.use(unreadable +/+ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part", "w", { arg text; text.write("stale") });
+    File.use(unreadable +/+ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part", "w", { arg text; text.write("stale") });
     ("chmod 644 " ++ unreadable.shellQuote).systemCmd;
-    readable = try { File.mtime(unreadable +/+ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part"); true } { false };
+    readable = try { File.mtime(unreadable +/+ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part"); true } { false };
     engine.scratchDir = unreadable;
     engine.postStaleFileLine = { arg line; lines.add(line) };
     result = engine.tryPerform(\deleteStaleParts);
@@ -114,13 +114,13 @@ var checkStaleTempFiles = {
     if (readable) {
         h.notMeasured("files: deleteStaleParts leaves, posts and returns a .part file whose age it cannot read: a directory without search permission is still searchable here, as root");
     } {
-        check.(result.isKindOf(Array) and: { result.includesEqual(unreadable +/+ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part") }
-            and: { File.exists(unreadable +/+ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part") },
+        check.(result.isKindOf(Array) and: { result.includesEqual(unreadable +/+ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part") }
+            and: { File.exists(unreadable +/+ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part") },
             "deleteStaleParts leaves, posts and returns a .part file whose age it cannot read (got %)".format(result));
-        check.(lines.asArray == [("strata: cannot read when " ++ unreadable ++ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part was last written; left in place")],
+        check.(lines.asArray == [("strata: cannot read when " ++ unreadable ++ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part was last written; left in place")],
             "and posts one line naming it (got %)".format(lines));
     };
-    File.delete(unreadable +/+ "buf4.wav.1-9-0123456789abcdef0123456789ABCDEF.part");
+    File.delete(unreadable +/+ "buf4.wav.1-9-0123456789ABCDEF0123456789ABCDEF.part");
 };
 
 // Keep one real channel inside a nonempty directory at its temporary name,
@@ -282,7 +282,7 @@ var checkMemoryOrphans = {
         }.value;
         {
             var retired = h.startEngine, oldMemory = retired.areaState[\files][\memory], priorRoom = memory[\room];
-            var token = "0123456789abcdef0123456789abcdef", base = "strata-buf1-%-%-3-%-".format(thisProcess.pid, retired.instanceTag, token);
+            var token = "0123456789ABCDEF0123456789ABCDEF", base = "strata-buf1-%-%-3-%-".format(thisProcess.pid, retired.instanceTag, token);
             var oldPaths = ["L.wav","R.wav"].collect({ arg side; folder +/+ (base ++ side) });
             var sibling = folder +/+ "strata-buf1-%-%-4-%-L.wav".format(thisProcess.pid, engine.instanceTag, token);
             var admitted, since = Main.elapsedTime;
@@ -379,7 +379,7 @@ var checkMemoryOrphans = {
 // <generation>-<wavTag>.part (a save's or take's), its .ack.part and
 // .fail.part, a load snapshot's -L, -R and -LR parts.
 var checkStaleParts = {
-    var info, data, savePath, file, count, hex = "0123456789ABCDEF0123456789abcdef";
+    var info, data, savePath, file, count, hex = "0123456789ABCDEF0123456789ABCDEF";
     var stale = ["buf2.wav.1-17-%.part", "buf2.wav.1-17-%.ack.part", "buf2.wav.1-18-%.fail.part"].collect(_.format(hex))
         ++ ["strata-load-9999999999-4.2-5-L.part", "strata-load-9999999999-4.2-5-R.part", "strata-load-9999999999-4.2-5-LR.part"];
     var foreign = ["x.part", "song.wav.part", "buf2.wav.17.part", "x.12-3.part", "mix.2024-05.part",
@@ -402,6 +402,20 @@ var checkStaleParts = {
             info.collect({ arg dir; foreign.select({ arg name; File.exists(dir +/+ name) }) })));
     check.(info.every({ arg dir; File.exists(dir +/+ "buf3.wav.1-5-%.part".format(hex)) }),
         "deleteStaleParts keeps a fresh .part file (a write that may still be running)");
+    // the wavTag is asHexString's, uppercase only (#2057): a part name with
+    // 32 lowercase digits is not Strata's and stays, however old
+    {
+        var upper = "buf4.wav.1-17-%.part".format(hex), lower = "buf4.wav.1-17-%.part".format(hex.toLower);
+        info.do({ arg dir; [upper, lower].do({ arg name;
+            File.use(dir +/+ name, "w", { arg text; text.write("stale") });
+            ("touch -t 202001010000 " ++ (dir +/+ name).shellQuote).systemCmd;
+        }) });
+        engine.tryPerform(\deleteStaleParts);
+        check.(info.every({ arg dir; File.exists(dir +/+ upper).not and: { File.exists(dir +/+ lower) } }),
+            "files: deleteStaleParts deletes an old part with Strata's uppercase tag and keeps one with 32 lowercase digits in scratchDir and its parent (#2057; left: %)".format(
+                info.collect({ arg dir; [upper, lower].select({ arg name; File.exists(dir +/+ name) }) })));
+        info.do({ arg dir; [upper, lower].do({ arg name; File.delete(dir +/+ name) }) });
+    }.value;
     check.(engine.respondsTo(\stalePartAge) and: { engine.stalePartAge >= 60 },
         "stalePartAge is at least a minute (%)".format(engine.tryPerform(\stalePartAge)));
     info.do({ arg dir; (["keep.txt", "buf3.wav.1-5-%.part".format(hex)] ++ stale ++ foreign).do({ arg name; File.delete(dir +/+ name) }) });
