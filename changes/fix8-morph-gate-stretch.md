@@ -4,3 +4,4 @@
 - A macro or a Stretch input set by hand just before a scene fade or a morph that leaves it standing no longer withholds the voice's sliced Stretch (`stretch [mod]`) for the whole fade (#2070).
 - Under latch, a MIDI key let go anywhere on the morph keeps its pitch, and each later turn of the morph moves the voice's own pitch by its share of the way toward the scene it turns to, instead of leaping from the key's pitch to the morph's at the next turn (#1932).
 - A held MIDI key keeps its pitch when the voice is switched by hand back to the buffer it was played on after a scene had put it on its synth, instead of playing the scene's stored playback rate (#2016).
+- A held MIDI key keeps its pitch through a PSET load, as through a scene recall, instead of jumping to the PSET's playback rate while the rest of its chord stays (#2071).
