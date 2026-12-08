@@ -23,7 +23,6 @@ local RING_FRAME_LENGTH = COMMAND_AT + 2 * ENCODERS + 1
 local LABEL_CHARS = 4
 local LABEL_FRAME_LENGTH = COMMAND_AT + 1 + LABEL_CHARS + 1
 local TITLE_MAX = 15
-local RING_MAX = 16383
 local COLOR = 0
 
 -- Whether the frame starts with the header, ends with F7 and holds only 7-bit data between
@@ -53,8 +52,9 @@ function controller.onSysex(bytes)
     if #bytes ~= RING_FRAME_LENGTH then return end
     for encoder = 1, ENCODERS do
       local at = COMMAND_AT + 2 * (encoder - 1) + 1
+      -- at most 127 * 128 + 127 = 16383, the ring's top: well_formed refused
+      -- any byte above 127, so no clamp is needed (#2008)
       local value = bytes[at] * 128 + bytes[at + 1]
-      if value > RING_MAX then value = RING_MAX end
       leds.update(encoder, value, COLOR)
     end
   elseif command == LABEL_COMMAND then

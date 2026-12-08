@@ -574,6 +574,36 @@ test("the E16 decodes each ring's low seven bits (#1265)", function()
   for encoder = 1, 16 do assert_equal(e16.leds[encoder].value, 8192 + encoder) end
 end)
 
+test("the E16 script refuses a data byte above 127 and a label index past the sixteenth, with no error (#2008)", function()
+  local e16 = require("stub_e16")()
+  e16.run("extras/lib/e16/strata.lua")
+  local function ring_frame(high_of_first)
+    local frame = {0xF0, 0x7D, 0x53, 0x54, 1}
+    for encoder = 1, 16 do
+      frame[#frame + 1] = encoder == 1 and high_of_first or 0
+      frame[#frame + 1] = 0
+    end
+    frame[#frame + 1] = 0xF7
+    return frame
+  end
+  local function refused(frame, what)
+    local calls = #e16.calls
+    local ok, problem = pcall(e16.sysex, frame)
+    assert_true(ok, what .. ": no error, got " .. tostring(problem))
+    assert_equal(#e16.calls, calls, what .. ": nothing written")
+  end
+  e16.sysex(ring_frame(127))
+  assert_equal(e16.leds[1].value, 127 * 128, "a 7-bit frame draws")
+  refused(ring_frame(128), "a ring byte of 128")
+  refused(ring_frame(255), "a ring byte of 255")
+  refused({0xF0, 0x7D, 0x53, 0x54, 2, 0, 0x41, 0xC8, 0x43, 0x44, 0xF7}, "a label character above 127")
+  refused({0xF0, 0x7D, 0x53, 0x54, 3, 0x53, 0x80, 0xF7}, "a title character above 127")
+  refused({0xF0, 0x7D, 0x53, 0x54, 2, 16, 0x41, 0x42, 0x43, 0x44, 0xF7}, "label index 16, past encoder 16")
+  refused({0xF0, 0x7D, 0x53, 0x54, 2, 127, 0x41, 0x42, 0x43, 0x44, 0xF7}, "label index 127")
+  e16.sysex({0xF0, 0x7D, 0x53, 0x54, 2, 15, 0x41, 0x42, 0x43, 0x44, 0xF7})
+  assert_equal(e16.slots[16], "ABCD", "index 15 is encoder 16")
+end)
+
 test("the E16 script draws rings, labels and the title from Strata's frames", function()
   -- checks.md section 2: leds.update and slots.update count encoders from 1,
   -- so the script adds 1 to the 0-based index byte of Strata's label frame
