@@ -349,9 +349,12 @@ return function(S)
   end
 
   -- buffers.data's value for the slot: its take's record when it holds a
-  -- take whose record is not at its defaults, else false
-  function M.stored_own(slot)
-    if not valid_slot(slot) or S.buffers[slot].path ~= scratch_take_path(slot) then return false end
+  -- take whose record is not at its defaults, else false. `path` (#2098):
+  -- the path buffers.data saves for the slot when that is not the one it
+  -- shows (a provisional state's; false for none); nil for the slot's own
+  function M.stored_own(slot, path)
+    if path == nil and valid_slot(slot) then path = S.buffers[slot].path end
+    if not valid_slot(slot) or path ~= scratch_take_path(slot) then return false end
     local record = own[slot]
     if not record or is_default(record) then return false end
     return copy_record(record)

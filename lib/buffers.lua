@@ -1945,11 +1945,7 @@ return function(S)
       local buffer = S.buffers[slot]
       local own_path
       paths[slot], starts[slot], own_path = saved_of(buffer.kept_state or buffer)
-      -- (S.lib.samples.stored_own reads the slot's path: shown the saved one)
-      local shown = buffer.path
-      buffer.path = own_path
-      settings[slot] = S.lib.samples.stored_own(slot)
-      buffer.path = shown
+      settings[slot] = S.lib.samples.stored_own(slot, own_path or false)
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}
   end
