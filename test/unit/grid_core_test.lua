@@ -1353,7 +1353,7 @@ test("an unusable grids.data is set aside before a rotation writes a new one", f
   assert_equal(grid_core().set_rotation(1, 1), true, "set")
   assert_equal(local_value("S").lib.data_files.read(path).rotation[1], 1, "the new file holds it")
   assert_equal(h.file_text(path .. ".bak"), "return {", "the old bytes kept")
-  -- every backup name taken: not moved, and the next write goes over it
+  -- every backup name taken: not moved, and never written over
   context = load_strata({ before_init = unusable(true) }); finish_startup(context)
   path = context.data_dir .. "strata/grids.data"
   local lines = {}
@@ -1362,8 +1362,22 @@ test("an unusable grids.data is set aside before a rotation writes a new one", f
   end
   assert_equal(#lines, 1, "one line")
   assert_true(lines[1]:find("; not moved: every backup name is taken", 1, true) ~= nil, lines[1])
+  -- #2000: never written over (#590's rule); a rotation holds for the session only, with one line
+  local device = context.grid.plug(1, 16, 8)
   assert_equal(grid_core().set_rotation(1, 2), true, "a rotation can still be set")
-  assert_equal(local_value("S").lib.data_files.read(path).rotation[1], 2, "written over the unusable file")
+  assert_equal(grid_core().rotation(1), 2, "for this session")
+  assert_equal(device.rotation_value, 2, "the grid turned")
+  assert_equal(grid_core().set_rotation(1, 3), true, "and again")
+  assert_equal(h.file_text(path), "return {", "the unusable file left as it was")
+  lines = {}
+  for _, line in ipairs(context.printed) do
+    if line:find("grids.data", 1, true) then lines[#lines + 1] = line end
+  end
+  assert_equal(#lines, 2, "one line for the refused saves: " .. table.concat(lines, " | "))
+  assert_true(lines[2]:find("^strata: grids.data not saved") ~= nil, lines[2])
+  assert_true(lines[2]:find("this session", 1, true) ~= nil, lines[2])
+  cleanup()
+  assert_equal(h.file_text(path), "return {", "and cleanup leaves it")
 end)
 
 test("a rotation that cannot be written is not set", function()
