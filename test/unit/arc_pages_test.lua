@@ -947,6 +947,35 @@ test("VOICE's type-row ring shows the pending choice while it turns, dim, then t
   assert_equal(device.segments[1].level, ARC_VOICE.cursor_level, "at the cursor row's level again")
 end)
 
+-- #1953's round 1: the pending choice is the selected voice's, and only the
+-- type row's ring shows it
+test("VOICE's pending type ring follows the selected voice's choice and leaves the other rows' rings", function()
+  local context = load_strata(); finish_startup(context)
+  local device = context.arc.plug(1)
+  local S = local_value("S")
+  S.selected_voice = 2
+  show_page("VOICE")
+  place_voice_cursor(1)
+  params:set("v2_type", 1)
+  arc_redraw()
+  local others = {}
+  for ring = 2, 4 do
+    local segment = device.segments[ring]
+    others[ring] = segment and (segment.to .. " " .. segment.level) or "none"
+  end
+  context.arc.turn(1, 1, 45)
+  assert_equal(S.lib.types.pending(2), 3, "voice 2: two types on, pending")
+  assert_equal(S.lib.types.pending(1), nil, "voice 1 has no pending choice")
+  arc_redraw()
+  assert_ring_fraction(device, 1, param_value_fraction("v2_type", 3), "voice 2's pending type", true)
+  for ring = 2, 4 do
+    local segment = device.segments[ring]
+    assert_equal(segment and (segment.to .. " " .. segment.level) or "none", others[ring],
+      "ring " .. ring .. " unmoved while the type is pending")
+  end
+  S.lib.types.cancel(2)
+end)
+
 test("an arc ring on a binary VOICE row toggles it once per whole step", function()
   -- a registered binary row, "v<i>_probe_switch", at the end of the mix section
   local context = load_strata({ before_init = function()
