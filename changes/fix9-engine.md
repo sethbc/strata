@@ -8,3 +8,4 @@
 ### Changed
 - The engine's modulation notes say a held shape change's new LFO node rises from 0 in a 20 ms line, as the code does; this changes no behavior (#2119).
 - The engine's memory notes give the UGen counts the grain defs, the voice stage and the engine LFOs have now (196, 296, 178 and 32-44), with the older ones marked by release; this changes no behavior (#2117).
+- The engine's waveform notes name the check that drives each row of the mover's state table, and list the rows no check drives; this changes no behavior (#2141).
