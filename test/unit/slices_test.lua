@@ -723,6 +723,52 @@ test("a fade that leaves the Stretch inputs where they stand keeps the voice pre
   assert_equal(#context.calls_named("prepareStretch"), 0, "nothing sent")
 end)
 
+-- #1935: a hand turn of a Stretch input during a fade cannot be told
+-- from the fade's moves. While the fade moves that input, the turn waits
+-- with the fade's moves until its end; while the fade holds it (the same
+-- value at both ends), the fade's next step writes it back: one clear,
+-- one preparation at the held value, then prepared to the end. The morph
+-- never writes an input it holds: a turn waits until it rests
+test("a hand turn of a Stretch input during a fade or the morph waits for their end, or is written back by a fade that holds it (#1935)", function()
+  local context, S = input_scenes("v1_grain_size", 0.1)
+  recall_scene(2, 1)
+  local turned = false
+  assert_withheld_while(context, S, function() return S.scene_transition_active end, 0.1, "the fade moving the size",
+    function(steps)
+      if steps == 12 and not turned then params:set("v1_grain_size", 0.06); turned = true end
+    end)
+  context, S = input_scenes("v1_grain_size", 0.1)
+  local pan = params:get("v1_pan")
+  params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+  capture_scene(3)
+  params:set("v1_pan", pan)
+  context.clear_engine_calls()
+  recall_scene(3, 1)
+  lfo_step(context, 6)
+  params:set("v1_grain_size", 0.06)
+  lfo_step(context, 12)
+  assert_true(S.scene_transition_active, "still fading")
+  assert_near(params:get("v1_grain_size"), 0.02, 1e-6, "the held fade wrote the size back")
+  local clears, prepares = stretch_counts(context)
+  assert_equal(clears .. " " .. prepares, "1 1", "one clear, one preparation")
+  assert_near(context.calls_named("prepareStretch")[2].args[5], 0.02, 1e-6, "prepared at the held size")
+  local state, cause = S.lib.slices.stretch_state(1)
+  assert_equal(state .. " " .. tostring(cause), "prepared nil", "prepared through the rest of the fade")
+  -- the morph between scenes 1 and 3 holds the size and never writes it:
+  -- the turn waits until the morph rests, then prepares at the turned size
+  context.clock.run_for(2)
+  assert_true(not S.scene_transition_active, "the fade ended")
+  params:set("morph_b", 3)
+  context.clock.run_for(0.5)
+  context.clear_engine_calls()
+  local moves = 48
+  assert_withheld_while(context, S, function() return S.morph_clock ~= nil or moves > 0 end, 0.04,
+    "the morph holding the size", function(steps)
+      if moves > 0 then params:set("morph", (steps + 1) / 48); moves = moves - 1 end
+      if steps == 12 then params:set("v1_grain_size", 0.04) end
+    end)
+end)
+
 -- The standing inputs are looked at every LFO step, whatever a voice's
 -- prepare reached: the size set by hand while voice 1 is frozen (prepare
 -- stops before the inputs), then a fade that leaves it standing, voice 1
