@@ -155,6 +155,16 @@ test("a ping-pong loop of one step stays on its step", function()
   assert_equal(select(2, S.lib.loop_roll.loop(1)), 5, "cut to the one step 5")
   assert_equal(played(context, S, 4), "5 5 5 5", "cut to its lo: only step 5")
   pattern_clock_stop()
+  -- cut while heading down, its last step 5 already inside the cut loop, so
+  -- no restart: only the one-step rule keeps it on 5
+  context, S = setup()
+  params:set("v1_seq_direction", option_index("v1_seq_direction", "ping-pong"))
+  S.lib.loop_roll.set_loop(1, 5, 8, (key()))
+  pattern_clock_start()
+  assert_equal(played(context, S, 6), "6 7 8 7 6 5", "the loop 5 to 8, back down to 5")
+  params:set("v1_seq_length", 5)
+  assert_equal(played(context, S, 4), "5 5 5 5", "cut to 5 heading down: only step 5")
+  pattern_clock_stop()
 end)
 
 test("a random voice's loop draws inside it", function()
