@@ -92,7 +92,8 @@ return function(S)
       settled_empty = false, seconds = 0, path = nil, confirm_since = nil, missing_path = nil,
       loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
-      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, clear_proof = false, loads_boundary = 0}
+      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, clear_proof = false, loads_boundary = 0,
+      loads_checked = 0, held_reports = nil, last_settled_state = nil}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -834,13 +835,15 @@ return function(S)
   -- scratch file once the engine reported the take (take_seconds)
   -- (#2090, #2100) The last of `states` the engine had settled (no load in
   -- flight, no check, no candidates of its own), or {} (it saves "")
-  local function last_settled(states)
+  -- (#2104) or, when none of them is (more loads than tracked_loads), the
+  -- slot's own last settled state (last_settled_state, noted at remember)
+  local function last_settled(states, buffer)
     for index = #states, 1, -1 do
       local state = states[index]
       if not state.unknown and not state.after_cancel and state.confirm_since == nil
         and state.checking_load == nil and state.undecided == nil then return state end
     end
-    return {}
+    return buffer and buffer.last_settled_state or {}
   end
 
   local function undecided_state(buffer, states, kept)
@@ -905,7 +908,7 @@ return function(S)
       or buffer.loads_resolved >= buffer.loads_sent then return state end
     local states = unresolved_states(buffer, buffer.loads_sent)
     states[#states + 1] = state
-    local weighed = undecided_state(buffer, states, last_settled(states))
+    local weighed = undecided_state(buffer, states, last_settled(states, buffer))
     weighed.undecided.weighed, weighed.undecided.load = true, state
     return weighed
   end
@@ -1606,6 +1609,7 @@ return function(S)
   -- that names that later load (#983); a report under that check's own
   -- number is its rejection's, whose seconds alone are kept (#1016).
   local function buffer_state_changed(value)
+    local raw = value
     local peaks_unavailable = value < 0 or nil
     value = math.abs(value)
     local cell = math.floor(value / BUFFER_STATE_STRIDE)
@@ -1640,6 +1644,19 @@ return function(S)
         S.lib.scan.slot_length_changed(slot)  -- #1336
         request_redraw()
         if S.lib.grid_core.any_page(S.constants.GRID_PAGES.sources) or S.lib.grid_core.any_page(S.constants.GRID_PAGES.positions, 2) then grid_redraw() end
+      end
+      return
+    end
+    -- (#2104) BUFFER_STATE_LOADS loads or more since the last check the
+    -- engine answered (loads_checked): that many lost would leave its
+    -- count a whole wrap behind Lua's, so a matching number proves nothing
+    -- until the check answers. Its first 0 s and its newest report are
+    -- held for the answer (M.loads_checked)
+    if buffer.loads_sent - buffer.loads_checked >= BUFFER_STATE_LOADS and S.lib.engine_gate.checked() then
+      if load_number == buffer.loads_sent % BUFFER_STATE_LOADS then
+        local held = buffer.held_reports or {}
+        if seconds == 0 and held.zero == nil then held.zero = raw end
+        held.last, buffer.held_reports = raw, held
       end
       return
     end
@@ -1746,6 +1763,22 @@ return function(S)
     request_redraw()  -- the BUFFER page shows the seconds, SETUP the restored count
     if S.lib.grid_core.any_page(S.constants.GRID_PAGES.sources) or S.lib.grid_core.any_page(S.constants.GRID_PAGES.positions, 2) then grid_redraw() end
     remember()  -- a take that settled has its scratch path now
+  end
+
+  -- (#2104) A check the engine answered covered the slot's loads up to
+  -- `count`: the engine holds Lua's count from there. `agreed`: its count
+  -- was Lua's already (no load lost), so the reports held meanwhile were
+  -- the newest load's and are read now; otherwise they were older audio's,
+  -- under a wrapped number, and are dropped
+  function M.loads_checked(slot, count, agreed)
+    local buffer = S.buffers[slot]
+    if not buffer or count <= buffer.loads_checked then return end
+    buffer.loads_checked = count
+    local held = buffer.held_reports
+    buffer.held_reports = nil
+    if not (held and agreed) or buffer.loads_sent - count >= BUFFER_STATE_LOADS then return end
+    if held.zero then buffer_state_changed(held.zero) end
+    if held.last ~= held.zero then buffer_state_changed(held.last) end
   end
 
   -- bufferLoadFailed poll: the engine could not use the file of one of the
@@ -1861,7 +1894,7 @@ return function(S)
         -- `unsure`: each load's previous state and the newest file) by its
         -- next length, and buffers.data keeps the last settled one
         local states = unresolved_states(buffer, load_number)
-        state = undecided_state(buffer, states, last_settled(states))
+        state = undecided_state(buffer, states, last_settled(states, buffer))
       end
       if buffer.kept_state == take.previous then buffer.kept_state = state end
       take.previous, take.after_load = state, nil
@@ -2039,7 +2072,20 @@ return function(S)
   -- tried again at the next change and at exit. #566: one write
   -- BUFFER_DATA_SAVE.delay s after the first change of a burst, carrying
   -- the newest state; never inside a poll callback (the writer's save)
+  -- (#2104) The slot's own state while nothing about it is provisional:
+  -- what an undecided slot keeps when its candidates no longer hold a
+  -- settled one (last_settled)
+  local function note_settled(slot)
+    local buffer = S.buffers[slot]
+    if buffer.confirm_since == nil and buffer.checking_load == nil and not buffer.recording
+      and not buffer.finishing and buffer.kept_state == nil and undecided_of(buffer) == nil
+      and not buffer.awaiting_zero and buffer.loads_resolved >= buffer.loads_sent
+      and buffer.load_rollback == nil and S.lib.record.unshown_take(slot) == nil then
+      buffer.last_settled_state = M.shown_state(slot)
+    end
+  end
   remember = function()
+    for slot = 1, NUM_BUFFERS do note_settled(slot) end
     buffers_writer.save()
   end
 
