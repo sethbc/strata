@@ -723,6 +723,81 @@ test("a fade that leaves the Stretch inputs where they stand keeps the voice pre
   assert_equal(#context.calls_named("prepareStretch"), 0, "nothing sent")
 end)
 
+-- #2129: only the fade's or the morph's own writes of an input count, the
+-- stored values they set. A change of the sent value from another cause
+-- during one that holds every input (a pan-only fade, a morph between
+-- scenes 1 and 3) is taken as it is with neither running: a clock tempo
+-- change (internal or external: the follow factor on the sent scan) or a
+-- step's base override on the size prepares the voice once at the new
+-- value, while it runs, with no clear and no step reading mod. (A fade's
+-- landing then switches the scene's own tempo, a discrete field, back in:
+-- with the internal clock that is one more preparation, at the landed
+-- tempo's scan, after the fade, as an instant recall's would be)
+local function one_preparation_while(context, S, moving, what, step, check, landed_scan)
+  local steps, mods, during = 0, 0, 0
+  while moving() and steps < 400 do
+    step(steps)
+    context.clock.advance_until(S.lfo_clock)
+    steps = steps + 1
+    if moving() then during = #context.calls_named("prepareStretch") end
+    if select(2, S.lib.slices.stretch_state(1)) == "mod" then mods = mods + 1 end
+  end
+  assert_true(steps > 12 and not moving(), what .. ": it ran and ended")
+  assert_equal(mods, 0, what .. ": steps reading mod")
+  lfo_step(context, 2)
+  local clears, prepares = stretch_counts(context)
+  assert_equal(clears .. " " .. prepares, "0 " .. (landed_scan and 2 or 1), what .. ": no clear, the preparations")
+  assert_equal(during, 1, what .. ": one preparation while it ran")
+  local calls = context.calls_named("prepareStretch")
+  check(calls[1], what)
+  if landed_scan then assert_near(calls[2].args[4], landed_scan, 1e-6, what .. ": the landing's tempo") end
+  assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared")
+end
+
+test("a tempo change or a step's size override during a fade or the morph that holds the Stretch inputs prepares once at once (#2129)", function()
+  local function at_scan(scan)
+    return function(call, what) assert_near(call.args[4], scan, 1e-6, what .. ": at the new scan") end
+  end
+  local function internal_tempo() params:set("clock_tempo", 100) end
+  local cases = {
+    {"the internal tempo, a fade", internal_tempo, at_scan(100 / 120), landed_scan = 90 / 120},
+    {"an external tempo, a fade", function() clock.tempo = 100 end, at_scan(100 / 120), external = true},
+    {"a size override, a fade", function(S) S.lib.engine_sync.set_base_override("v1_grain_size", 0.05) end,
+      function(call, what) assert_near(call.args[5], 0.05, 1e-6, what .. ": at the overridden size") end},
+    {"the internal tempo, the morph", internal_tempo, at_scan(100 / 120), morph = true},
+  }
+  for _, case in ipairs(cases) do
+    local what, change, check, external, morph = case[1], case[2], case[3], case.external, case.morph
+    local context, S = input_scenes("v1_grain_size", 0.1)
+    local pan = params:get("v1_pan")
+    params:set("v1_pan", pan > 0 and -0.5 or 0.5)
+    capture_scene(3)
+    params:set("v1_pan", pan)
+    if external then
+      params:set("clock_source", 2)  -- midi: the clock's tempo is the external one
+      clock.tempo = 90
+    end
+    if morph then
+      params:set("morph_a", 1)
+      params:set("morph_b", 3)
+      params:set("morph", 0)
+      context.clock.run_for(0.5)
+    end
+    lfo_step(context, 4)
+    assert_equal(S.lib.slices.stretch_state(1), "prepared", what .. ": prepared before")
+    context.clear_engine_calls()
+    local moves = 48
+    if not morph then recall_scene(3, 2) end
+    one_preparation_while(context, S, function()
+      if morph then return S.morph_clock ~= nil or moves > 0 end
+      return S.scene_transition_active
+    end, what, function(steps)
+      if morph and moves > 0 then params:set("morph", (49 - moves) / 48); moves = moves - 1 end
+      if steps == 6 then change(S) end
+    end, check, case.landed_scan)
+  end
+end)
+
 -- #1935: a hand turn of a Stretch input during a fade cannot be told
 -- from the fade's moves. While the fade moves that input, the turn waits
 -- with the fade's moves until its end; while the fade holds it (the same
