@@ -258,7 +258,14 @@ end
 --   note_slots,               noteSlots { ^N }, notePoolMax { ^N }: 3.5's note
 --   note_pool_max             slots per voice and the pool's largest size
 --   num_env_routes            numEnvRoutes { ^N }: 3.7's envelope routes
---   input_source              inputSource { ^numBuffers + N }
+--   grain_max_seconds         grainMaxSeconds { ^N } (N may be a decimal, as
+--                             any of these numbers may: 0.5)
+--   stretch_limits            {size = {low, high}, density = {low, high}}:
+--                             prepareStretch's clips, in the method it calls,
+--                             prepareStretchRegions: size.clip(low,
+--                             this.grainMaxSeconds), density.clip(low, high)
+--                             (#2086)
+--   input_source             inputSource { ^numBuffers + N }
 --   voice_source_first        voiceSourceFirst { ^numBuffers + N }: 3.8's first
 --                             voice source (setGrainSource takes up to it +
 --                             num_voices - 1)
@@ -304,8 +311,8 @@ end
 -- not hold is left out (nil, or an empty table), so a fragment parses too;
 -- stubs.engine_spec_problems lists what the whole engine must have.
 local function engine_number(source, name)
-  local value = source:match("var%s+[<>]*" .. name .. "%s*=%s*(%d+)%s*;")
-    or source:match("%f[%w_]" .. name .. "%s*{%s*%^%s*(%d+)%s*}")
+  local value = source:match("var%s+[<>]*" .. name .. "%s*=%s*(%d+%.?%d*)%s*;")
+    or source:match("%f[%w_]" .. name .. "%s*{%s*%^%s*(%d+%.?%d*)%s*}")
   return tonumber(value)
 end
 
@@ -440,6 +447,7 @@ function stubs.engine_spec_from_source(source)
     note_slots = engine_number(source, "noteSlots"),
     note_pool_max = engine_number(source, "notePoolMax"),
     stretch_marker_limit = engine_number(source, "stretchMarkerLimit"),
+    grain_max_seconds = engine_number(source, "grainMaxSeconds"),
     -- 3.7's envelopes (StrataEnvelopes.sc)
     num_env_routes = engine_number(source, "numEnvRoutes"),
     -- 3.8's tuning (StrataScale.sc)
@@ -505,6 +513,19 @@ function stubs.engine_spec_from_source(source)
       add_limit(limits, index, tonumber(low), tonumber(high), name)
     end
     if next(limits) then spec.argument_limits[command] = limits end
+  end
+
+  -- prepareStretch's clips (#2086), in the method its command calls:
+  -- size.clip(low, this.grainMaxSeconds) and density.clip(low, high)
+  local stretch_start = source:find("%f[%w_]prepareStretchRegions%s*{")
+  if stretch_start then
+    local body = engine_block(source, source:find("{", stretch_start, true))
+    local size_low = tonumber(body:match("%f[%w_]size%.clip%(%s*(%-?%d+%.?%d*)%s*,%s*this%.grainMaxSeconds%s*%)"))
+    local density_low, density_high = body:match("%f[%w_]density" .. CLIP_LIMITS)
+    spec.stretch_limits = {
+      size = size_low and spec.grain_max_seconds and { low = size_low, high = spec.grain_max_seconds },
+      density = density_low and { low = tonumber(density_low), high = tonumber(density_high) },
+    }
   end
 
   local voice_list = source:match("voiceTypeDefs%s*{%s*%^%s*#?%[(.-)%]")
@@ -598,6 +619,9 @@ function stubs.engine_spec_problems(spec)
   need(spec.num_fast_lfo_shapes, "numFastLfoShapes { ^N }")
   need(spec.note_slots, "noteSlots { ^N }")
   need(spec.note_pool_max, "notePoolMax { ^N }")
+  local stretch = spec.stretch_limits or {}
+  need(stretch.size and stretch.density, "prepareStretchRegions' size.clip(N, this.grainMaxSeconds) and density.clip(N, N),"
+    .. " with grainMaxSeconds { ^N }")
   need(spec.num_env_routes, "numEnvRoutes { ^N }")
   need(spec.tuning_max_tones and spec.tuning_min_period and spec.tuning_max_period,
     "tuningMaxTones, tuningMinPeriod and tuningMaxPeriod { ^N }")
@@ -868,8 +892,14 @@ local function engine_argument_checks(spec, lookup_param, buffer_seconds)
         or at_least("frames", args[3], 0)
       if problem or args[3] == 0 then return problem end
       -- #1784: any finite scan is taken (no table depends on it); the size
-      -- and density are the engine's clips (0.001-grainMaxSeconds, 1-200)
-      problem = float_range("size", args[5], 0.001, 0.5) or float_range("density", args[6], 1, 200)
+      -- and density are the engine's clips, read from its source (#2086:
+      -- spec.stretch_limits, prepareStretchRegions' size.clip(0.001,
+      -- this.grainMaxSeconds) and density.clip(1, 200))
+      local limits = spec.stretch_limits or {}
+      local size, density = limits.size, limits.density
+      if not (size and density) then return "the stub cannot read prepareStretch's clips from the engine source" end
+      problem = float_range("size", args[5], size.low, size.high)
+        or float_range("density", args[6], density.low, density.high)
       if problem then return problem .. " (the engine clips it there)" end
       local previous, count = -1, 0
       for field in (args[7] .. ","):gmatch("([^,]*),") do
