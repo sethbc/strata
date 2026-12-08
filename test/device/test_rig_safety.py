@@ -134,14 +134,51 @@ DATA_WRITERS = {
     "section1388.py probe_text": "window (load_steps and load_steps_proof, each checking it itself)",
 }
 # Writers the sweep cannot see (a call of a writing Python function in another module, a write built at run time,
-# a constant imported or reached through an alias or a class attribute), listed by hand with what keeps the player's
-# data; the sweep's test never compares them, a test holds each to a real top-level function the sweep does not
-# find, and each guard has its own stand-in test (#2046)
+# a constant imported or reached through an alias or a class attribute), listed by hand: the path each writes, what
+# keeps the player's data, and the stand-in test of its guard. The sweep's test never compares them;
+# hand_writer_problems holds each to a real top-level function the sweep does not find, with all three (#2046)
 HAND_WRITERS = {
-    "link_clock.py marker_takes": "an empty slot 8 only, refused before anything is kept or recorded; its files kept "
-                                  "(link_clock record: section8_timing.sync_capture's take into slot 8)",
-    "link_clock.py run_clock": "record mode: an empty slot 8 only, refused before the clock is read (link_clock record)",
+    "link_clock.py marker_takes": {
+        "writes": "slot 8 (section8_timing.sync_capture's take) and late.KEPT's side files (dust/data/strata/buf8.peaks "
+                  "and buffers.data, dust/audio/strata/scratch/buf8.wav), kept by norns.keep_files first",
+        "reason": "an empty slot 8 only, refused before anything is kept or recorded; its files kept (link_clock record)",
+        "test": "test_link_clock_s_takes_refuse_a_slot_8_that_is_not_empty"},
+    "link_clock.py run_clock": {
+        "writes": "slot 8, through marker_takes in record mode",
+        "reason": "record mode: an empty slot 8 only, refused before the clock is read (link_clock record)",
+        "test": "test_link_clock_s_takes_refuse_a_slot_8_that_is_not_empty"},
 }
+
+
+def hand_writer_problems(entry, record, found):
+    """What a HAND_WRITERS entry lacks (#2046): a real top-level function
+    the sweep does not find and DATA_WRITERS does not list, the path it
+    writes, a reason, and a stand-in test of its guard in this file."""
+    problems = []
+    file, _, name = entry.partition(" ")
+    path = os.path.join(HERE, file)
+    if not os.path.isfile(path):
+        problems.append("no file %s" % file)
+    else:
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        if name not in [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]:
+            problems.append("no top-level function %s in %s" % (name, file))
+    if entry in found or entry in DATA_WRITERS:
+        problems.append("the sweep finds %s: list it in DATA_WRITERS, not here" % entry)
+    if not isinstance(record, dict):
+        return problems + ["not a record (writes, reason, test): %r" % (record,)]
+    for field in ("writes", "reason", "test"):
+        if not isinstance(record.get(field), str) or not record[field].strip():
+            problems.append("no %s" % field)
+    test = record.get("test") or ""
+    if test.strip() and not (test.startswith("test_") and any(
+            isinstance(value, type) and issubclass(value, unittest.TestCase) and callable(getattr(value, test, None))
+            for value in globals().values())):
+        problems.append("no test %s in test_rig_safety.py" % test)
+    return problems
+
+
 WRITES = ("factory.load(", "f.load(", "load_buffer(", "clear_buffer(", "record_buffer(", "save_buffer(", "press(3")
 # the engine commands an sclang script sends for the same writes
 SC_WRITES = ("\\loadBuffer", "\\clearBuffer", "\\recordBuffer", "\\saveBuffer", "/command/loadBuffer",
@@ -541,16 +578,34 @@ class DataWriters(unittest.TestCase):
         self.assertEqual(sorted(set(DATA_WRITERS) - found), [], "a writer listed that no longer writes")
 
     def test_each_hand_listed_writer_is_a_real_function_the_sweep_cannot_see(self):
+        # #2046, round 2: each entry a real top-level function the sweep does not find, with the path it writes, why
+        # the player's data is safe, and a stand-in test of its guard that exists
         found = sweep_sources(*rig_sources())
         self.assertTrue(HAND_WRITERS)
         for entry in sorted(HAND_WRITERS):
             with self.subTest(writer=entry):
-                file, name = entry.split(" ")
-                with open(os.path.join(HERE, file), encoding="utf-8") as handle:
-                    tree = ast.parse(handle.read())
-                self.assertIn(name, [node.name for node in tree.body if isinstance(node, ast.FunctionDef)])
-                self.assertNotIn(entry, found, "the sweep finds it: list it in DATA_WRITERS")
-                self.assertNotIn(entry, DATA_WRITERS)
+                self.assertEqual(hand_writer_problems(entry, HAND_WRITERS[entry], found), [])
+
+    def test_a_hand_listed_writer_missing_any_part_is_refused(self):
+        # each requirement fails on its own when broken
+        found = sweep_sources(*rig_sources())
+        entry = sorted(HAND_WRITERS)[0]
+        good = dict(HAND_WRITERS[entry]) if isinstance(HAND_WRITERS[entry], dict) else {}
+        broken = {
+            "a function that does not exist": ("link_clock.py no_such_function", good, "no top-level function"),
+            "a file that does not exist": ("no_such_file.py marker_takes", good, "no file"),
+            "one the sweep finds": ("section8_timing.py sync_capture", good, "DATA_WRITERS"),
+            "no path it writes": (entry, dict(good, writes=""), "no writes"),
+            "no reason": (entry, dict(good, reason="  "), "no reason"),
+            "no stand-in test": (entry, dict(good, test=""), "no test"),
+            "a stand-in test that does not exist": (entry, dict(good, test="test_no_such_guard"), "no test"),
+            "a plain string, as before": (entry, "an empty slot 8 only", "not a record"),
+        }
+        for case, (name, record, said) in broken.items():
+            with self.subTest(case=case):
+                problems = hand_writer_problems(name, record, found)
+                self.assertTrue(any(said in problem for problem in problems), problems)
+        self.assertEqual(hand_writer_problems(entry, good, found), [], "the good record itself")
 
     def test_link_clock_s_takes_refuse_a_slot_8_that_is_not_empty(self):
         # #2046: the guard that keeps `link_clock record` off a slot 8 holding the player's audio
