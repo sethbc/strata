@@ -1992,6 +1992,40 @@ test("with the editor open the four rings pick, nudge, turn the amount and the t
   assert_true(params:get("v1_buf_pos") ~= position, "BUFFER's ring 1 turns the position again")
 end)
 
+-- #1952: the amount and tempo rings show a stepped value, so their first
+-- value lights LED 1; only a file with no tempo leaves ring 4 dark
+test("the slice editor's amount and tempo rings light LED 1 at their first value, and ring 4 is dark only with no tempo", function()
+  local context = load_strata()
+  finish_startup(context)
+  local fake = h.slice_doubles(local_value("S"), nil, { editor = true })
+  local device = context.arc.plug(1)
+  local S = local_value("S")
+  show_page("BUFFER")
+  load_buffer(1, "/tmp/a.wav"); context.polls.fire("bufferState", context.polls.buffer_state_value(1, 1, 2))
+  fake.markers[1] = { 0, 48000 }
+  local settings = S.lib.samples.settings(1)
+  local SAMPLES = S.lib.samples.SAMPLES
+  settings.mode, settings.count, settings.tempo = 2, SAMPLES.count_min, SAMPLES.tempo_min
+  assert_true(S.lib.ui_slice_editor.open(1))
+  local function lit(ring)
+    local count = 0
+    for led = 1, 64 do
+      if device:get_led(ring, led) > 0 then count = count + 1 end
+    end
+    return count
+  end
+  arc_redraw()
+  assert_equal(lit(3), 1, "count 2, the least: one LED"); assert_equal(device:get_led(3, 1), 15, "LED 1")
+  assert_equal(lit(4), 1, "20 BPM, the least: one LED"); assert_equal(device:get_led(4, 1), 15, "LED 1")
+  settings.mode, settings.sensitivity = 3, 0
+  arc_redraw()
+  assert_equal(lit(3), 1, "sensitivity 0, the least: one LED")
+  settings.tempo = nil
+  arc_redraw()
+  assert_equal(lit(4), 0, "no tempo: dark")
+  S.lib.ui_slice_editor.close()
+end)
+
 -- 3.8 (package 1d): a voice-source voice's rings are an input voice's
 test("MAIN ring 3 is grain pitch on a voice source", function()
   local context = load_strata(); finish_startup(context)

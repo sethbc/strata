@@ -118,6 +118,8 @@ While the **slice editor** is open (K3 on BUFFER's `slices` field; see the [BUFF
 - **Ring 3** - The slice count (in equal mode) or the sensitivity (in transients mode), its range in a full turn; it cuts the slices again, as E3 does
 - **Ring 4** - The file's tempo, 20-300 BPM in a full turn in 0.1 steps (dark while the file has none)
 
+Rings 1, 3 and 4 light one LED at their first value (the first slice, the smallest count, sensitivity 0, 20 BPM), so only a file with no tempo leaves ring 4 dark.
+
 On the **SCENES** page:
 
 - **Ring 1** - Scene cursor, over the same 23 stops as E2: the sixteen slots (turning past slot 8 shows the second bank), then the seven fields below them (10 ticks per stop). Moving it cancels a pending overwrite question, as E2 does
