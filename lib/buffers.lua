@@ -774,15 +774,16 @@ return function(S)
     -- a check span's loads, which arrived when only an older one was lost:
     -- one the engine has reported under its own number (reported) is
     -- resent as a plain reload. While the named load is still the slot's
-    -- newest, unreported, with no recording sent since, it is taken as
+    -- newest and its newest entry, unreported, it is taken as
     -- lost: it left the slot as it was, as a refusal that changed nothing does: this load
     -- takes over its rollback state and its entry, its number counts in
     -- the rollback's refused span, and the rollback stays the one the lost
     -- load kept. A long file's check (checking_load) is the lost load's
     -- too: this load starts its own. A recording since owns the slot's
-    -- rollback (recording_started), so over one this is a plain load
+    -- rollback (recording_started) and leaves no entry (record_buffer
+    -- empties pending_loads), so over one this is a plain load (#2013)
     local resent = lost ~= nil and latest ~= nil and latest.number == lost and lost == buffer.loads_sent
-      and latest.records == buffer.records_sent and not latest.reported
+      and not latest.reported
     -- (#1876) a restore's resend is still the restore: it counts once its
     -- audio is reported, and fails as a restore does
     local restoring = resent and buffer.restoring
@@ -840,8 +841,7 @@ return function(S)
         buffer.load_rollback.arm = previous_arm
       end
     end
-    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous,
-      records = buffer.records_sent})
+    table.insert(buffer.pending_loads, {number = buffer.loads_sent, path = path, previous = previous})
     -- loading cancels a recording in progress in the engine
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
