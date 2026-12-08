@@ -737,9 +737,9 @@ var checkMemoryScratch = {
         // engines only. Another live engine's (pid 1 stands in: a live
         // process not this one) are left however old: two engine checks on
         // one machine share the folder, and a 300 s save outlives the age
-        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-buf9-%-1-1-0123456789abcdef0123456789abcdef-L.wav".format(deadPid),
+        planted = ["strata-load-%-2.0-1-L.part".format(deadPid), "strata-buf9-%-1-1-0123456789ABCDEF0123456789ABCDEF-L.wav".format(deadPid),
             "strata-load-%-2.0-2-L.part".format(deadPid), "notes.part", "notes.txt",
-            "strata-load-1-2.0-3-L.part", "strata-buf9-1-1-1-0123456789abcdef0123456789abcdef-L.wav", "strata-room-1-1-1.part"].collect({ arg name; target +/+ name });
+            "strata-load-1-2.0-3-L.part", "strata-buf9-1-1-1-0123456789ABCDEF0123456789ABCDEF-L.wav", "strata-room-1-1-1.part"].collect({ arg name; target +/+ name });
         planted.do({ arg path; File.use(path, "w", { arg f; f.write("stale") }) });
         ("touch -t 202001010000 " ++ [0, 1, 3, 4, 5, 6, 7].collect({ arg i; planted[i].shellQuote }).join(" ")).systemCmd;
         other.deleteStaleParts;
@@ -751,17 +751,20 @@ var checkMemoryScratch = {
             "buffers: the stale sweep leaves another live engine's old snapshot, float file and room file alone (#1404; left %)".format(
                 planted.copyRange(5, 7).select({ arg each; File.exists(each) }).collect(_.basename)));
         {
-            var tag = "0123456789abcdef0123456789abcdef";
+            var tag = "0123456789ABCDEF0123456789ABCDEF";
             var removed = ["strata-mark-%-%-1".format(deadPid, tag), "strata-buf1-1-2-%-L.wav".format(tag),
                 "strata-buf1-1-onsets12-R.wav", "strata-buf1-1-2-L.wav"];
             var kept = ["strata-mark-1-%-1".format(tag), "strata-mark-%-%-2".format(thisProcess.pid, other.areaState[\files][\wavTag]),
+                "strata-mark-%-%-1".format(deadPid, tag.toLower),
                 "strata-mark-unrelated", "strata-buf1-1-2-onsets12-L.wav", "strata-buf1-1-2-3-%-R.wav".format(tag)];
             var fixtures = (removed ++ kept).collect({ arg name; target +/+ name });
             fixtures.do({ arg path; File.use(path, "w", { arg f; f.write("old") }) });
-            ("touch -t 202001010000 " ++ fixtures.collect(_.shellQuote).join(" ")).systemCmd;
+            // one touch a file: ten paths in the memory folder pass the length one
+            // systemCmd line takes
+            fixtures.do({ arg path; ("touch -t 202001010000 " ++ path.shellQuote).systemCmd });
             other.deleteStaleParts;
             check.(removed.every({ arg name; File.exists(target +/+ name).not }) and: { kept.every({ arg name; File.exists(target +/+ name) }) },
-                "buffers: the stale sweep removes dead markers and PID-less float names, and preserves live files (#1422; left %)"
+                "buffers: the stale sweep removes dead markers and PID-less float names, and preserves live files and a marker with a lowercase tag (#1422, #2057; left %)"
                     .format(fixtures.select({ arg path; File.exists(path) }).collect(_.basename)));
             fixtures.do({ arg path; File.delete(path) });
         }.value;
