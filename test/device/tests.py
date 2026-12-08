@@ -3814,6 +3814,7 @@ class RecordingLoad(unittest.TestCase):
                 out["cases"]["8"] = {"wav": str(path.relative_to(folder))}
             records = []
             with patch.object(load, "data_folders", return_value={"dust/data/strata":"1:2"}), \
+                    patch.object(load.norns, "require_no_window", lambda rig, what: None), \
                     patch.object(load, "owned_data", side_effect=["strata-kept-2026-12-03", "strata-kept-2026-12-03", None] * 2), \
                     patch.object(load, "measure", side_effect=measured):
                 for _ in range(2):
@@ -15889,21 +15890,39 @@ class Portable(unittest.TestCase):
 
     def test_the_notes_say_which_steps_need_the_window_and_run_them_inside_it(self):
         # #2120: the Steps table marks every step that runs only inside the set-aside window (sections.WINDOWED,
-        # and the two that check it themselves), and the session order opens the window before the first of them
+        # the two that check it themselves, and restore, which closes it) "Window", and every step that sets the
+        # player's folder aside itself (sections.OPENS_WINDOW) "No window"; the session order runs each where its
+        # need holds: first_run opens the window, the windowed steps and the soak run inside it, restore closes it,
+        # and the steps that open their own window come after it (round 1: they refused with the window open)
         with open(os.path.join(NOTES), encoding="utf-8") as handle:
             text = handle.read()
         table = text.split("### Steps", 1)[1].split("\n\n", 3)[2]
         rows = dict(re.findall(r"^\| `([a-z0-9_]+)` \|(?:[^|\n]|\\\|)*\| ([^\n]*)$", table, re.M))
         self.assertEqual(set(rows), set(sections.STEPS))
-        needs = sections.WINDOWED | {"transients_time", "proof5"}
+        needs = sections.WINDOWED | {"transients_time", "proof5", "restore"}
+        self.assertFalse(needs & sections.OPENS_WINDOW)
         for step in sorted(rows):
             self.assertEqual(rows[step].startswith("Window"), step in needs, "%s: %s" % (step, rows[step]))
+            self.assertEqual(rows[step].startswith("No window"), step in sections.OPENS_WINDOW,
+                             "%s: %s" % (step, rows[step]))
         order = text.split("## Running it from a checkout", 1)[1].split("\n## ", 1)[0]
         opened = order.index("`step first_run` opens the set-aside window")
-        for step in sorted(needs):
-            for mention in re.finditer(r"`(?:rig\.sh )?step %s\b" % step, order):
-                self.assertGreater(mention.start(), opened, "%s comes before the window opens" % step)
-        self.assertIn("`step proof6`", order[opened:])
+        closed = order.index("`step restore` closes the set-aside window")
+        self.assertLess(opened, closed)
+
+        def mentions(step):
+            return [found.start() for found in re.finditer(r"`(?:rig\.sh )?step %s\b" % step, order)]
+        for step in sorted(needs - {"restore"}):
+            for at in mentions(step):
+                self.assertTrue(opened < at < closed, "%s is run outside the window" % step)
+        for found in re.finditer(r"`rig\.sh soak\b", order):
+            self.assertTrue(opened < found.start() < closed, "the soak is run outside the window")
+        self.assertTrue(all(at <= opened for at in mentions("first_run")), "first_run is run after the window opens")
+        for step in sorted(sections.OPENS_WINDOW - {"first_run"}):
+            self.assertTrue(mentions(step), "%s is not in the order" % step)
+            for at in mentions(step):
+                self.assertGreater(at, closed, "%s is run with the window open" % step)
+        self.assertTrue(mentions("proof6"))
 
     def test_no_rig_file_names_a_host_a_home_or_a_workstation_path(self):
         for name in sorted(os.listdir(HERE)):

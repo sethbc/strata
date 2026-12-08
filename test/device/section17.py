@@ -625,11 +625,16 @@ def first_run(rig, seconds="170"):
     polled a second apart for the scene playing, from the load through the
     tour's six scenes and back to the first."""
     seconds = float(seconds)
+    # the player's folder in place: with a kept folder there, set-aside's refusal is no 17.9 verdict
+    rig_module.norns.require_no_window(rig, "first_run")
     before = drops(rig)
     sums_before = data_sums(rig)
     status, text = rig.device_sh("set-aside", timeout=180)
     rig.write_evidence(SECTION, "set-aside.txt", text + "\n")
     rig.log("set-aside (%d):\n%s" % (status, text))
+    if status != 0 and rig_module.norns.KEPT_EXISTS in text:
+        raise rig_module.norns.RigError(rig_module.norns.no_window_text("first_run", "a kept folder") + ": "
+                                        + text[-300:])
     if status != 0:
         rig.verdict("17.9", "FAILED", "device.sh set-aside refused: " + text[-300:], "17/set-aside.txt")
         return 1
@@ -884,7 +889,18 @@ def restore_text(kept, status_line, names, tour_names):
 def restore(rig):
     """17.3: device.sh restore accepts the first run's folder, removes it
     and puts the data back; Strata then starts with the unit's own scenes
-    (no first run, no kept folder, the scene names not the tour's)."""
+    (no first run, no kept folder, the scene names not the tour's). With no
+    kept folder on the device there is nothing to restore: it refuses,
+    recording no 17.3 verdict (the step's precondition). A listing it
+    cannot read never holds the player's folder back: restore runs."""
+    try:
+        open_now = rig_module.norns.open_window(rig)
+    except rig_module.norns.RigError:
+        open_now = True
+    if not open_now:
+        raise rig_module.norns.RigError(
+            "restore closes the set-aside window, but no set-aside window is open (no kept folder on the device): "
+            "nothing to restore, and no 17.3 verdict is recorded; `step first_run` opens one")
     tour_names = None
     try:
         tour_names = scene_names(rig)

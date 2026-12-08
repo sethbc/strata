@@ -565,6 +565,13 @@ WINDOWED = frozenset(("take_save", "pitch_44k", "long_save", "save_latency", "to
                       "tier", "proof6"))  # Strata's performance.data, in the first-run folder only (#2049)
 
 
+# The steps that set the player's data folder aside themselves (device.sh set-aside, which refuses while any kept
+# folder is on the device): each needs the player's folder in place and no window open, and refuses otherwise
+# before set-aside runs, recording no verdict (norns.require_no_window). first_run leaves its window open for the
+# windowed steps; backups_and_restore and record_load close their own
+OPENS_WINDOW = frozenset(("first_run", "backups_and_restore", "record_load"))
+
+
 # The steps that measure sound: run with the scene tour and the patterns
 # stopped (a set's tour recalls scenes, a fade it started sets a voice's
 # type at its end, its patterns start voices: each sounds in a measure) and

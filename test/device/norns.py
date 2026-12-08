@@ -108,6 +108,28 @@ def require_window(rig, what, writes=None):
     return window
 
 
+# device.sh set-aside's refusal while a kept folder is on the device
+KEPT_EXISTS = "a kept folder exists already"
+
+
+def require_no_window(rig, what):
+    """For a step that sets the player's data folder aside itself
+    (sections.OPENS_WINDOW): a refusal, read from the device's own listing,
+    while a kept folder is there (a set-aside window open), which device.sh
+    set-aside would refuse. The step's precondition, not a verdict on the
+    device: its caller records none (round 1 of #2120's fix)."""
+    kept = open_window(rig)
+    if kept:
+        raise RigError(no_window_text(what, "dust/data/" + kept))
+
+
+def no_window_text(what, kept):
+    return ("%s sets the player's data folder aside itself, which needs it in place with no kept folder on the "
+            "device, but %s is there (a set-aside window is open): close it with `step restore` first (one the rig "
+            "did not open: tools/factory/device.sh restore); nothing was set aside and no verdict is recorded"
+            % (what, kept))
+
+
 def confirmed(reply, line, what):
     """`reply`, when it holds the whole line `line` that acknowledges a
     removal or put-back of state outside Strata's session (#1796); a lost,
