@@ -144,66 +144,204 @@ def setting(rig):
 
 # tier-original.json kept by a rig before #2049, with no window: it is never replaced or applied. The old `step
 # tier` ran unwindowed, so inside another step's window too, where the file holds that window's first-run folder's
-# setting; with no window open it holds the player's own. rig.log tells which: the start-up checks, logged before
-# every step, list the kept folder while a window is open, and force_tier logs `tier forced` once it has kept the file
+# setting; with no window open it holds the player's own.
+#
+# "Set SETUP back to it" is the answer that can harm (it writes a first-run folder's value over the player's tier),
+# and "remove it" loses the player's only record of their tier when it was theirs, so each is given only on
+# conclusive evidence; everything else is "cannot tell", which keeps the file and writes nothing. The old code's
+# order (git show 0af3f3c3:test/device/section7.py, force_tier and tier):
+#   preflight's start-up checks: rig.log's `start-up checks (startup/startup-HHMMSS.txt)` entry, its evidence file
+#     written just before (its mtime dates the entry), whose kept-folder line names the open window, or none;
+#   force_tier, file absent: tier-original.json written (once: it is never rewritten while it exists, so its mtime
+#     is when it was kept), then set_setting (a refusal raises), load_script, status, and only then `tier forced`;
+#   force_tier, file present: no write; set, load, status, `tier forced`;
+#   tier's put-back: force_tier to the file's values, then the file removed.
+# A refusal or a kill after the keep leaves the file with no `tier forced` line, and a later keep after a put-back
+# leaves a file newer than every line, so the lines cannot say where it was kept. Its own time can: the start-up
+# checks logged last before it are its own run's (each step's preflight runs before its keep, and the next run's
+# after). Conclusive, then, means: those checks dated (their evidence file there, named by no other entry, its time of
+# day the entry's within LEGACY_SLACK_S, so a folder copied without its times dates nothing) no later
+# than the file, the next start-up checks (if any) dated after it, the dated checks in time order, and the checks
+# passed with their kept-folder line. A window there: the file holds that window's first-run folder's setting.
+# None there, and no start-up check after the last `tier forced` line shows a window or a failure (so no later run
+# could have forced inside a window over a file the log misdates): it holds the player's own.
 LEGACY_CHECK = re.compile(r"no kept data folder but the rig's own open window \(the data is not left set aside\): (.*)$")
 LEGACY_OPEN = re.compile(r"set aside by the rig's first run \((strata-kept-[0-9-]+)\)")
-LEGACY_FORCED = re.compile(r"^\d\d:\d\d:\d\d tier forced: ")
+LEGACY_ENTRY = re.compile(r"^(\d\d:\d\d:\d\d) (.*)$")
+LEGACY_CHECKS = re.compile(r"^start-up checks \((.+)\):$")
+LEGACY_QUOTED = 6
+# an evidence file is written just before its entry is logged: a time of day further from the entry's than this
+# (an output folder copied without its times, a file touched since) leaves the entry undated
+LEGACY_SLACK_S = 5
+DAY_S = 86400
 LEGACY_ORIGINAL = "tier-original.json in %s records no window: a rig before #2049 kept it, so nothing is forced or put back. "
 LEGACY_INSIDE = (
-    "rig.log shows every `tier forced` line written inside a set-aside window (%s), so the file holds a first-run "
-    "folder's setting (%s), not the player's: their own setting came back with their folder and is on SETUP's page. "
-    "By hand: remove the file, and set nothing in SETUP")
+    "The start-up checks logged last before it was kept (its time %s) list the set-aside window %s, so it holds that "
+    "window's first-run folder's setting (%s), not the player's. By hand: remove the file, and set nothing in SETUP")
+LEGACY_FORCED_AFTER = (
+    "; but the tier was forced with no window open after it was kept (%s): the player's own folder was forced then, "
+    "and their earlier setting was kept nowhere, so check SETUP's tier with the player")
 LEGACY_OUTSIDE = (
-    "rig.log shows the tier forced only with no window open (the start-up checks before each `tier forced` line list "
-    "no kept folder), so the file holds the player's own setting (%s), from before the rig forced it in their folder. "
-    "By hand: with the player's folder in place (no window open), compare SETUP's tier and slot length with it and "
-    "set them back in SETUP if they differ; then remove the file")
+    "The start-up checks logged last before it was kept (its time %s) passed and list no kept folder, and none after "
+    "the last `tier forced` line shows a window or a failure, so it holds the player's own setting (%s), from before "
+    "the rig forced it in their folder. By hand: with the player's folder in place (no window open), compare SETUP's "
+    "tier and slot length with it and set them back in SETUP if they differ; then remove the file")
 LEGACY_UNKNOWN = (
-    "The rig cannot tell from rig.log whether it was kept inside a window (%s). The player's own setting is on SETUP's "
-    "page: write nothing over it unless the first case below is shown. In rig.log, read the start-up checks before "
-    "the first `tier forced` line after the last `step tier` put-back. (1) If its `no kept data folder` line lists no "
-    "strata-kept folder (no window open, expected.json's set_aside empty), the file holds the player's own setting "
-    "(%s): with their folder in place, compare SETUP's tier and slot length with it and set them back in SETUP if "
-    "they differ, then remove the file. (2) If it reads `set aside by the rig's first run`, the file holds a "
-    "first-run folder's setting: just remove the file")
+    "The rig cannot tell where it was kept (%s). The player's own setting is on SETUP's page: write nothing over it "
+    "unless the no-window case below is shown, and keep the file until then. In rig.log, find the start-up checks "
+    "logged last before the file's time (%s; each entry's evidence file under startup/ carries its date). (1) If they "
+    "passed, their `no kept data folder` line lists no strata-kept folder, and no start-up check after the last "
+    "`tier forced` line lists one, the file holds the player's own setting (%s): with their folder in place, compare "
+    "SETUP's tier and slot length with it and set them back in SETUP if they differ, then remove the file. (2) If "
+    "they read `set aside by the rig's first run`, it holds that window's first-run folder's setting: just remove "
+    "the file. Otherwise leave it and SETUP as they are")
 
 
-def legacy_forced_windows(path):
-    """The window each `tier forced` line of rig.log (at `path`) was written
-    under, from the last start-up checks before it: the kept folder's name,
-    "" for none open, None for no check before it. None for no rig.log."""
+def legacy_log(rig):
+    """rig.log's start-up checks and `tier forced` lines, in order (None for
+    no rig.log): each a dict of its kind ("checks" or "forced"), its time of
+    day and text; checks also its window (the kept folder's name, "" for none,
+    None for no kept-folder line), whether any check failed, the kept-folder
+    line, and its date: its evidence file's time, None when the file is gone
+    or another entry names the same file."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with open(rig.log_path, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
     except OSError:
         return None
-    window, found = None, []
+    entries, current = [], None
     for line in lines:
-        check = LEGACY_CHECK.search(line)
-        if check:
-            # a failed check (a window that differs from expected.json's, or one left open) tells nothing
-            opened = LEGACY_OPEN.search(check.group(1))
-            window = None if line.startswith("FAIL") else opened.group(1) if opened else ""
-        elif LEGACY_FORCED.search(line):
-            found.append(window)
-    return found
+        entry = LEGACY_ENTRY.match(line)
+        if entry:
+            current = None
+            at, text = entry.groups()
+            checks = LEGACY_CHECKS.match(text)
+            if checks:
+                current = dict(kind="checks", time=at, text=text, path=checks.group(1), window=None, failed=False,
+                               kept_line="")
+                entries.append(current)
+            elif text.startswith("tier forced: "):
+                entries.append(dict(kind="forced", time=at, text=text))
+            continue
+        if current is not None:
+            current["failed"] = current["failed"] or line.startswith("FAIL")
+            check = LEGACY_CHECK.search(line)
+            if check:
+                opened = LEGACY_OPEN.search(check.group(1))
+                current["window"] = opened.group(1) if opened else ""
+                current["kept_line"] = line.strip()
+    named = {}
+    for entry in entries:
+        if entry["kind"] == "checks":
+            name = os.path.basename(entry["path"])
+            named[name] = named.get(name, 0) + 1
+    for entry in entries:
+        if entry["kind"] != "checks":
+            continue
+        entry["date"] = None
+        if named[os.path.basename(entry["path"])] == 1:
+            # the path logged, else the same name in this folder's startup/ (an output folder moved since)
+            for path in (os.path.join(rig.out, entry["path"]),
+                         os.path.join(rig.out, "startup", os.path.basename(entry["path"]))):
+                if os.path.isfile(path):
+                    written = os.path.getmtime(path)
+                    hours, minutes, seconds = (int(part) for part in entry["time"].split(":"))
+                    apart = (hours * 3600 + minutes * 60 + seconds - int(written - time.mktime(
+                        time.localtime(written)[:3] + (0, 0, 0, 0, 0, -1)))) % DAY_S
+                    if min(apart, DAY_S - apart) <= LEGACY_SLACK_S:
+                        entry["date"] = written
+                    break
+    return entries
+
+
+def legacy_kept_time(rig):
+    """tier-original.json's time (when it was kept), or None."""
+    try:
+        return os.path.getmtime(os.path.join(rig.out, ORIGINAL))
+    except OSError:
+        return None
+
+
+def legacy_stamp(seconds):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(seconds)) if seconds is not None else "unread"
+
+
+def legacy_quote(entries):
+    """The rig.log lines read, as written (time and text), each checks entry
+    with its kept-folder line and its evidence file's date."""
+    quoted = []
+    for entry in entries:
+        if entry["kind"] == "checks":
+            quoted.append("%s %s [dated %s] %s" % (entry["time"], entry["text"], legacy_stamp(entry["date"]),
+                                                  entry["kept_line"] or "(no kept-folder line)"))
+        else:
+            quoted.append("%s %s" % (entry["time"], entry["text"]))
+    return " | ".join(quoted)
+
+
+def legacy_case(rig):
+    """Where a legacy tier-original.json was kept, from its time and rig.log:
+    ("inside", window, read, forced after with no window), ("outside", None,
+    read, []) or ("unknown", why, read, [])."""
+    entries = legacy_log(rig)
+    if entries is None:
+        return "unknown", "no rig.log in this folder", [], []
+    kept = legacy_kept_time(rig)
+    forced = [entry for entry in entries if entry["kind"] == "forced"]
+    if kept is None:
+        return "unknown", "the file's time cannot be read", forced[-LEGACY_QUOTED:], []
+    dated = [entry["date"] for entry in entries if entry["kind"] == "checks" and entry["date"] is not None]
+    if dated != sorted(dated):
+        return "unknown", "the start-up checks' evidence files are out of time order", forced[-LEGACY_QUOTED:], []
+    before = [index for index, entry in enumerate(entries)
+              if entry["kind"] == "checks" and entry["date"] is not None and entry["date"] <= kept]
+    if not before:
+        return ("unknown", "no start-up checks in rig.log are dated before it was kept (the log begins later, or their "
+                "evidence files are gone)", forced[-LEGACY_QUOTED:], [])
+    own = entries[before[-1]]
+    later = [entry for entry in entries[before[-1] + 1:] if entry["kind"] == "checks"]
+    read = [own] + later[:1]
+    if later and later[0]["date"] is None:
+        return ("unknown", "the start-up checks after those before it cannot be dated, so those may not be its own "
+                "run's", read, [])
+    if own["failed"] or own["window"] is None:
+        return "unknown", "the start-up checks before it failed or list no data folders", read, []
+    if own["window"]:
+        # a `tier forced` with no window open after the keep forced the player's folder while the file existed
+        after, window, unwindowed = entries[before[-1] + 1:], own["window"], []
+        for entry in after:
+            if entry["kind"] == "checks":
+                window = entry["window"]
+            elif window == "":
+                unwindowed.append(entry)
+        return "inside", own["window"], read + unwindowed[-LEGACY_QUOTED:], unwindowed
+    last = max((index for index, entry in enumerate(entries) if entry["kind"] == "forced"), default=-1)
+    since = [entry for entry in entries[last + 1:] if entry["kind"] == "checks"]
+    against = [entry for entry in since if entry["failed"] or entry["window"] != ""]
+    read += forced[-1:]
+    if against:
+        return ("unknown", "a start-up check after the last `tier forced` line shows a window open or a failure",
+                read + against[:LEGACY_QUOTED], [])
+    return "outside", None, read, []
 
 
 def legacy_original_text(rig, kept):
     """What to do by hand with a tier-original.json kept before #2049: the
-    case rig.log shows, or both cases and how to tell them apart."""
+    case its time and rig.log show conclusively, or both cases and how to
+    tell them apart; with the rig.log lines read, quoted."""
     values = {key: kept.get(key) for key in ("performance", "buffer_seconds")}
-    windows = legacy_forced_windows(rig.log_path)
+    case, detail, read, unwindowed = legacy_case(rig)
     head = LEGACY_ORIGINAL % rig.out
-    if windows and all(windows):
-        return head + LEGACY_INSIDE % (", ".join(sorted(set(windows))), values)
-    if windows and all(window == "" for window in windows):
-        return head + LEGACY_OUTSIDE % values
-    why = ("no rig.log in this folder" if windows is None else "no `tier forced` line in it" if not windows
-           else "a `tier forced` line with no start-up checks before it" if None in windows
-           else "the tier was forced both with and without a window open")
-    return head + LEGACY_UNKNOWN % (why, values)
+    stamp = legacy_stamp(legacy_kept_time(rig))
+    if case == "inside":
+        text = LEGACY_INSIDE % (stamp, detail, values)
+        if unwindowed:
+            text += LEGACY_FORCED_AFTER % legacy_quote(unwindowed[-LEGACY_QUOTED:])
+    elif case == "outside":
+        text = LEGACY_OUTSIDE % (stamp, values)
+    else:
+        text = LEGACY_UNKNOWN % (detail, stamp, values)
+    return head + text + ". rig.log lines read: " + (legacy_quote(read) or "none")
 
 
 def tier_window(rig, what):
