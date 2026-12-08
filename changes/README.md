@@ -29,8 +29,10 @@ never conflict there.
 
 `test/unit/docs_test.lua` checks every tracked entry in changes/ (this file
 excepted; `git add` a new fragment before a suite, and an untracked file such
-as an editor's swap file is not read):
-it is one `.md` file, not a folder, whose name a branch could have (letters,
-digits, `.`, `_` and `-`, starting with a letter or digit), with a heading and
-a bullet under it. A tree cannot show which branch added a fragment or how
+as an editor's swap file is not read): it is one `.md` file, not a folder,
+whose name a branch could have (letters, digits, `.`, `_` and `-`, starting
+with a letter or digit), with a heading and a bullet under it. A tracked
+fragment deleted from the working tree but not yet removed with `git rm` is
+skipped, as one being removed (the release deletes the fragments); its name
+is still checked. A tree cannot show which branch added a fragment or how
 many packages a pull request lands, so those are the review's to check.
