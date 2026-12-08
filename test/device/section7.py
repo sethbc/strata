@@ -422,11 +422,16 @@ def legacy_original_text(rig, kept):
     return head + text + ". rig.log lines read: " + (legacy_quote(read) or "none")
 
 
+# what `step tier` and `step proof6` write, as their refusal outside a window says it (#2120)
+TIER_WRITES = ("writes Strata's performance.data (the tier setting), in the window's first-run folder and never the "
+               "player's")
+
+
 def tier_window(rig, what):
     """The set-aside window the tier is forced in (#2049): its kept folder's
     name and identity. Strata's performance.data is written only in the
     window's first-run folder, never the player's."""
-    name = norns.require_window(rig, what)
+    name = norns.require_window(rig, what, TIER_WRITES)
     window = norns.open_window_identity(rig)
     if window[0] != name:
         raise norns.RigError("%s: expected.json names the window %s, but the device's kept folder is %s"

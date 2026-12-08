@@ -38,7 +38,7 @@ def inside_window(case):
     """For a test of what a windowed step does inside the set-aside window
     (#1792): its stand-in rig passes the window check, which SetAsideWindow
     tests on its own."""
-    patcher = patch.object(norns, "require_window", lambda rig, what: WINDOW)
+    patcher = patch.object(norns, "require_window", lambda rig, what, writes=None: WINDOW)
     patcher.start()
     case.addCleanup(patcher.stop)
 
@@ -291,6 +291,22 @@ class SetAsideWindow(unittest.TestCase):
                 text = self.refused(sections.STEPS[name])
                 self.assertIn("set-aside window", text)
                 self.assertIn(name, text)
+
+    def test_the_tier_steps_refusal_names_what_they_write(self):
+        # #2120: `step tier` and `step proof6` write Strata's performance.data (in the window's first-run folder),
+        # never a set or a slot: their refusal says so, not the set loads' and slot writes' reason
+        import section7
+        for name, call in (("tier", lambda rig: section7.tier(rig)),
+                           ("tier", lambda rig: section7.tier(rig, "standard", 16)),
+                           ("proof6", section7.proof)):
+            with self.subTest(step=name, call=call):
+                text = self.refused(call)
+                self.assertTrue(text.startswith(name + " writes Strata's performance.data"), text)
+                self.assertNotIn("factory set", text)
+                self.assertNotIn("buffer slot", text)
+                self.assertIn("set-aside window", text)
+                self.assertIn("never the player's", text)
+                self.assertIn("`step first_run`", text)
 
     def test_the_soak_and_the_set_load_refuse_with_no_window_open(self):
         import section17
