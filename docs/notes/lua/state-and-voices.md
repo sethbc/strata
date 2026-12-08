@@ -80,7 +80,6 @@ The sequence (`START_ORDER` in `lib/constants.lua`):
 | 94 | claim and listen to the E16's and the fader box's ports (`START_ORDER.io_controllers`; none while the rig's ports are off), listen to the rig's port keys and the ports' `on_change`, and start the echo clock while a port is set (3.6) | `lib/io/controllers.lua` |
 | 95 | claim each port the rig names for a remote grid or arc that holds a device, listen to it and ask it for its hello; with `midi_grid` on, attach what `grid.connect()` returns when it is a MIDI grid (`START_ORDER.io_remote`, 3.6) | `lib/io/remote.lua` |
 | 96 | set `osc.event` (the OSC addresses of `S.lib.io_osc`) and start the feedback clock if feedback is on and a sender is known (`START_ORDER.io_osc`, 3.6) | `lib/io/osc.lua` |
-| 97 | start the tape loop when `tapeloop` is already on (`START_ORDER.io_tape`; with its default, nothing) (3.6) | `lib/io/tape.lua` |
 | 100 | add the registered scene fields to `S.SCENE_GLOBAL_PARAMS`, then load scenes.data (`load_scenes_from_disk`, sets `S.scenes_loaded`) | `lib/scenes.lua` |
 | 105 | load the macros' targets from data/strata/macros.data (`START_ORDER.macros_load`; a missing file loads them empty, one it cannot use is set aside, an unknown target id is kept with a console line), then redraw the screen and grids (3.4) | `lib/macros.lua` |
 | 107 | load the gesture recorders, stopped, from data/strata/gestures.data (`START_ORDER.gestures_load`; a missing file loads them empty, one it cannot use is set aside), then redraw the screen and grids (3.4) | `lib/gestures.lua` |

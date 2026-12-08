@@ -1492,7 +1492,6 @@ local function start_steps()
     { "io controllers", {} },
     { "io remote", {} },
     { "io osc", {} },
-    { "io tape", {} },
     { "scenes load", { "file read scenes.data", "print scenes loaded from scenes.data", "grid redrawn",
       "redraw requested" } },
     { "macros load", { "file read macros.data", "redraw requested", "grid redrawn" } },
