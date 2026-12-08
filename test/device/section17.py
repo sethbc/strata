@@ -619,6 +619,18 @@ def segment_levels(rate, channels, start_s, end_s):
     return [round(wavmeasure.stats(c[a:b])["rms_db"], 1) for c in channels]
 
 
+def engine_fault_text(text):
+    """What a device.sh stop at "sclang answers that the engine is still
+    there" is, in plain words, or "" without that line: no item of the
+    checklist judges the engine's free on a cleared script (#2146)."""
+    line = next((line for line in text.splitlines() if judge.ENGINE_STILL_THERE in line), None)
+    if line is None:
+        return ""
+    return (" This is not the connection or the tool: Strata's engine was still running after the script was "
+            "cleared (sclang answered every question that it was still there), a suspected fault in Strata; report "
+            "it with this line: %s" % line.strip().removeprefix("device.sh: "))
+
+
 def first_run(rig, seconds="170"):
     """17.9 (the helper's first set-aside line), then 17.1: the first run,
     the data set aside, recorded on both Strata's output and the jacks and
@@ -645,11 +657,19 @@ def first_run(rig, seconds="170"):
             rig.verdict("17.9", "FAILED", "the fallback line: %s (then the set-aside stopped: %s)" % (
                 engine[0], text.splitlines()[-1][-200:]), "17/set-aside.txt")
             return 1
+        answered = not engine and any(line in text for line in judge.SET_ASIDE_ENGINE_ANSWERED)
+        if answered and first:
+            # the session's first set-aside got past sclang's answer, read with no fallback line: 17.9 shown
+            # passing there, recorded before the refusal (a later set-aside says nothing about the first)
+            rig.verdict("17.9", "PASSED", "the first set-aside read sclang's answer about the engine, no fallback "
+                        "line to copy (then it stopped: %s)" % text.splitlines()[-1][-200:], "17/set-aside.txt")
         # the connection, a listing or REPL it could not read, a precondition of the tool (#2146)
         raise rig_module.norns.RigError(
-            "device.sh set-aside stopped (exit %d) before the window opened, so no verdict is recorded (17.9 and "
-            "17.1 did not run); what it said: %s. Act on its words, then rerun `step first_run` (17/set-aside.txt)"
-            % (status, " ".join(text.split())[-300:]))
+            "device.sh set-aside stopped (exit %d) before the window opened, so no verdict is recorded beyond %s "
+            "(17.1 did not run); what it said: %s. Act on its words, then rerun `step first_run` (17/set-aside.txt).%s"
+            % (status, "17.9 (PASSED: the answer was read)" if answered and first else "none (17.9 is judged by the "
+               "session's first set-aside that reaches sclang's answer)", " ".join(text.split())[-300:],
+               engine_fault_text(text)))
     first and rig.verdict("17.9", "PASSED" if not unreadable else "FAILED",
                 ("the first set-aside read sclang's answer (`the engine is freed, and no write of its is left`): "
                  "no fallback line to copy" if not unreadable else "the fallback line: " + unreadable[0]),
@@ -657,9 +677,16 @@ def first_run(rig, seconds="170"):
     kept = re.search(r"strata-kept-\d{4}-\d{2}-\d{2}", text).group(0)
     rig.write_evidence(SECTION, "kept.txt", kept + "\n")
     rig.set_aside_window(kept)
+    # this window's name and identity, so `step restore` judges 17.3 only when it closes this window (#2146)
+    try:
+        window, window_id = rig_module.norns.open_window_identity(rig)
+    except rig_module.norns.RigError as error:
+        window, window_id = kept, None
+        rig.log("first_run: the window's identity could not be read (%s): `step restore` will judge no 17.3" % error)
     # what set-aside kept, to compare with what restore puts back (17.3);
     # the live folder's before it, for what the set-aside's unload wrote
-    rig.save_json(SECTION, "data-sums-set-aside", {"before": sums_before, "kept": data_sums(rig, "dust/data/" + kept)})
+    rig.save_json(SECTION, "data-sums-set-aside", {"before": sums_before, "kept": data_sums(rig, "dust/data/" + kept),
+                                                   "window": window, "window_id": window_id})
     rig.listen(SECTION)
     try:
         rig.device.sc(VOICE_WATCH_ON, wait=1)
@@ -901,15 +928,28 @@ def restore(rig):
     (no first run, no kept folder, the scene names not the tour's). With no
     kept folder on the device there is nothing to restore: it refuses,
     recording no 17.3 verdict (the step's precondition). A listing it
-    cannot read never holds the player's folder back: restore runs."""
+    cannot read never holds the player's folder back: restore runs. 17.3
+    is judged only for the window `first_run` opened, its name and
+    identity recorded with its checksums: another window (one
+    `backups_and_restore` or `record_load` left open), or one whose
+    identity is not known, is closed with no verdict (#2146)."""
     try:
-        open_now = rig_module.norns.open_window(rig)
+        name, identity = rig_module.norns.open_window_identity(rig)
+        read = True
     except rig_module.norns.RigError:
-        open_now = True
-    if not open_now:
+        name, identity, read = None, None, False
+    if read and not name:
         raise rig_module.norns.RigError(
             "restore closes the set-aside window, but no set-aside window is open (no kept folder on the device): "
             "nothing to restore, and no 17.3 verdict is recorded; `step first_run` opens one")
+    try:
+        with open(os.path.join(rig.folder(SECTION), "data-sums-set-aside.json"), encoding="utf-8") as handle:
+            set_aside = json.load(handle)
+    except FileNotFoundError:
+        set_aside = {}
+    if not (read and set_aside.get("window_id") is not None
+            and (set_aside.get("window"), set_aside.get("window_id")) == (name, identity)):
+        return restore_other_window(rig, name, identity, set_aside, read)
     tour_names = None
     try:
         tour_names = scene_names(rig)
@@ -922,8 +962,8 @@ def restore(rig):
         # the connection, a listing or REPL it could not read, a precondition of the tool: 17.3 never ran (#2146)
         raise rig_module.norns.RigError(
             "device.sh restore stopped (exit %d) before it judged the folder, so no 17.3 verdict is recorded (the "
-            "check did not run); what it said: %s. Act on its words, then rerun `step restore` (17/restore.txt)"
-            % (status, " ".join(text.split())[-300:]))
+            "check did not run); what it said: %s. Act on its words, then rerun `step restore` (17/restore.txt).%s"
+            % (status, " ".join(text.split())[-300:], engine_fault_text(text)))
     if status != 0:
         rig.verdict("17.3", "FAILED", "device.sh restore refused: " + text[-300:], "17/restore.txt")
         return status
@@ -939,11 +979,6 @@ def restore(rig):
     if kept == []:
         rig.set_aside_window(None)
     sums_restored = read("restored checksums", lambda: data_sums(rig))  # before Strata starts writing
-    try:
-        with open(os.path.join(rig.folder(SECTION), "data-sums-set-aside.json"), encoding="utf-8") as handle:
-            set_aside = json.load(handle)
-    except FileNotFoundError:
-        set_aside = {}
     read("reload", rig.load_script)
     time.sleep(8)
     status_line = read("status", rig.status) if "reload" not in errors else None
@@ -957,6 +992,31 @@ def restore(rig):
     rig.verdict("17.3", *judge.restore(out), evidence="17/restore.json, 17/data-sums-set-aside.json, 17/restore.txt")
     return 0
 
+
+
+def restore_other_window(rig, name, identity, set_aside, read):
+    """`step restore` on a window `first_run` did not open (or one whose
+    identity is not known): closed through the rig's own restore, its kept
+    files settled first, the exchange logged, and no 17.3 verdict, so the
+    session's 17.3 and its evidence stand (#2146)."""
+    why = ("the window's identity could not be read" if not read else
+           "`step first_run` recorded no window (17/data-sums-set-aside.json)" if not set_aside.get("window") else
+           "`step first_run` recorded no identity for its window" if set_aside.get("window_id") is None else
+           "it is not the window `step first_run` opened (%s, %s)" % (set_aside.get("window"), set_aside.get("window_id")))
+    status, text = rig_module.restore_window(rig)
+    rig.log("restore of %s (%d), no 17.3 verdict: %s:\n%s" % (rig_module.norns.window_text(name, identity) if read
+                                                              else "the open window", status, why, text))
+    if status != 0:
+        raise rig_module.norns.RigError(
+            "device.sh restore stopped (exit %d) on a window 17.3 does not judge (%s), so no verdict is recorded; what "
+            "it said: %s. Act on its words, then rerun `step restore`.%s"
+            % (status, why, " ".join(text.split())[-300:], engine_fault_text(text)))
+    kept = rig.device.ssh("find dust/data -maxdepth 1 -name 'strata-kept-*' -print").splitlines()
+    if kept == []:
+        rig.set_aside_window(None)
+    rig.load_script()
+    print("restore closed the window with no 17.3 verdict: %s" % why)
+    return 0
 
 
 SETS = ("tide", "cuts", "mirror", "chime")

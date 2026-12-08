@@ -2266,8 +2266,10 @@ class Judges(unittest.TestCase):
             batch = rig.Rig("unused.invalid", folder)
             batch.device = Mock()
             batch.device.ssh.side_effect = norns.RigError("directory unavailable")
-            batch.save_json("17","data-sums-set-aside",{"kept":{"a":"x"}})
-            with patch.object(batch,"device_sh",return_value=(0,"restored")), patch.object(batch,"load_script"), \
+            batch.save_json("17","data-sums-set-aside",{"kept":{"a":"x"},"window":"strata-kept-2026-12-06","window_id":"1:2:3"})
+            # first_run's window, read before the directory goes (#2146: 17.3 only for first_run's window)
+            with patch.object(norns,"open_window_identity",return_value=("strata-kept-2026-12-06","1:2:3")), \
+                    patch.object(batch,"device_sh",return_value=(0,"restored")), patch.object(batch,"load_script"), \
                     patch.object(batch,"status",return_value={"first_run":"none"}), patch.object(section17,"scene_names",return_value=[]), \
                     patch.object(section17.time,"sleep"), patch.object(section17,"data_sums",return_value={"a":"changed"}):
                 section17.restore(batch)
