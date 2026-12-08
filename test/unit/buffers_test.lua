@@ -839,6 +839,7 @@ local function lost_loads(context, spec)
   end
   context.clock.run_for(4)
   if spec.before == "clear" then clear_buffer(2); context.clock.run_for(0.1) end
+  if spec.before == "lost clear" then context.lose_engine_call("clearBuffer"); clear_buffer(2); context.clock.run_for(0.1) end
   if spec.before == "take" then record_buffer(2); context.clock.run_for(0.1) end
   context.clear_engine_calls()
   for _, load in ipairs(spec.loads) do
@@ -872,6 +873,9 @@ for _, case in ipairs({
     spec = {before = "clear", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 0}},
   {name = "from an empty slot, every load lost: 0 s is the empty slot", plays = nil, seconds = 0,
     spec = {before = "empty", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 0}},
+  -- (#2096) the first load's state after the lost clear holds the clear's candidates
+  {name = "after a lost clear, every load lost: the file before the clear", plays = "good.wav", seconds = 4,
+    spec = {before = "lost clear", loads = {{"a.wav", 3, true}, {"b.wav", 6, true}}, held = 4}},
 }) do
   test("a refused resend settles on the one state of every unresolved one that gives the length: " .. case.name .. " (#2064)", function()
     local subdir = "lost-loads-" .. math.random(1, 1e9)
@@ -940,6 +944,146 @@ test("a refused resend's length match allows every slot length the engine may st
   for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, 24) end
   assert_equal(buffer.path, nil, "nor after Lua's slot length lowers")
   assert_equal(S.lib.buffers.status(2), "unsettled")
+end)
+
+-- #2096: a clear is a change the engine may not have made, as an unresolved
+-- load is: the gate sends a lost clear again only while it is the slot's
+-- latest change, so one load after it leaves the engine with the file the
+-- clear replaced. `spec.before`: "good" (good.wav, 4 s) or "empty";
+-- `spec.clear`: "lost" or "arrived" (its 0 s reported); `spec.load`: nil,
+-- "lost" (then the gate's resend, refused), "refused" (it arrives and is
+-- refused) or "succeeds"; `spec.a`: a.wav's length; `spec.held`: what the
+-- engine then reports
+local function clear_then_load(context, spec)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  context.audio.register("/tmp/a.wav", {channels = 2, frames = (spec.a or 3) * rate, rate = rate})
+  if spec.before == "good" then
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  end
+  context.clock.run_for(4)
+  context.clear_engine_calls()
+  if spec.clear == "lost" then context.lose_engine_call("clearBuffer") end
+  clear_buffer(2); context.clock.run_for(0.1)
+  if spec.clear == "arrived" then state_report(context, 2, buffer.loads_sent, 0) end
+  if spec.load then
+    if spec.load == "lost" then context.lose_engine_call("loadBuffer") end
+    load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.5)
+    local number = context.engine_commands_area.loads[1]
+    if spec.load == "refused" then
+      state_report(context, 2, number, spec.held)
+      context.polls.fire("bufferLoadFailed", load_failed_value(2, number))
+    elseif spec.load == "succeeds" then
+      state_report(context, 2, number, 0); state_report(context, 2, number, spec.a or 3)
+    end
+  end
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  if spec.load == "lost" then
+    local loads = context.calls_named("loadBuffer")
+    assert_equal(loads[#loads].args[2], "/tmp/a.wav", "the gate sent the lost load again")
+    state_report(context, 2, buffer.loads_sent, spec.held)
+    context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  end
+  for _ = 1, 3 do context.clock.run_for(1); state_report(context, 2, buffer.loads_sent, spec.held) end
+end
+
+for _, case in ipairs({
+  {name = "a lost clear, then a lost load and a refused resend: good.wav", plays = "good.wav",
+    spec = {before = "good", clear = "lost", load = "lost", held = 4}},
+  {name = "a lost clear, then a load that arrives and is refused: good.wav", plays = "good.wav",
+    spec = {before = "good", clear = "lost", load = "refused", held = 4}},
+  {name = "a lost clear, then a load that takes effect: a.wav", plays = "a.wav",
+    spec = {before = "good", clear = "lost", load = "succeeds", held = 3}},
+  {name = "a clear that arrived, then a refused load: empty", plays = nil,
+    spec = {before = "good", clear = "arrived", load = "refused", held = 0}},
+  {name = "a clear that arrived, then a lost load and a refused resend: empty", plays = nil,
+    spec = {before = "good", clear = "arrived", load = "lost", held = 0}},
+  {name = "a lost clear over an empty slot, then a lost load and a refused resend: empty", plays = nil,
+    spec = {before = "empty", clear = "lost", load = "lost", held = 0}},
+}) do
+  test("the slot weighs a clear the engine may not have made: " .. case.name .. " (#2096)", function()
+    local subdir = "lost-clear-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    clear_then_load(context, case.spec)
+    save_buffers_to_disk()
+    if case.plays then
+      assert_equal(buffer.path, "/tmp/" .. case.plays, "the file the engine plays")
+      assert_equal(S.lib.buffers.status(2), "loaded")
+      assert_equal(saved_path(context, 2), "/tmp/" .. case.plays, "buffers.data names what plays")
+    else
+      assert_equal(buffer.path, nil, "no file")
+      assert_equal(S.lib.buffers.status(2), "empty", "the empty slot the engine has")
+      assert_equal(saved_path(context, 2), "", "buffers.data names none")
+    end
+  end)
+end
+
+-- #2096: a refused file is never a candidate, even when it gives the
+-- earlier file's length: the engine holds good.wav or the cleared slot
+for _, load in ipairs({"lost", "refused"}) do
+  test("a lost clear, then a " .. load .. " load as long as the earlier file, settles on the earlier file (#2096)", function()
+    local subdir = "lost-clear-equal-" .. math.random(1, 1e9)
+    local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    clear_then_load(context, {before = "good", clear = "lost", load = load, a = 4, held = 4})
+    assert_equal(buffer.path, "/tmp/good.wav", "the refused a.wav is no candidate")
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    save_buffers_to_disk()
+    assert_equal(saved_path(context, 2), "/tmp/good.wav")
+  end)
+end
+
+-- #2096: while the slot cannot yet tell good.wav from the cleared slot (a
+-- refusal, before the engine's next report), it names no file and
+-- buffers.data keeps good.wav, the file before the clear
+test("a lost clear, then a refused load, names no file until the engine's report (#2096)", function()
+  local subdir = "lost-clear-window-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  context.audio.register("/tmp/good.wav", {channels = 2, frames = 4 * rate, rate = rate})
+  context.audio.register("/tmp/a.wav", {channels = 2, frames = 3 * rate, rate = rate})
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  context.lose_engine_call("clearBuffer")
+  clear_buffer(2); context.clock.run_for(0.1)
+  load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.5)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  assert_equal(buffer.path, nil, "no file named")
+  assert_equal(S.lib.buffers.status(2), "unsettled")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/good.wav", "buffers.data keeps the file before the clear")
+  state_report(context, 2, buffer.loads_sent, 4)
+  assert_equal(buffer.path, "/tmp/good.wav", "the report's 4 s is good.wav's")
+end)
+
+-- #2096: a lost clear alone is the slot's latest change, which the gate
+-- sends again (docs/notes/lua/engine-gate.md): the slot shows it empty
+-- throughout and the engine gets the clear
+test("a lost clear with nothing after it is sent again and the slot stays empty (#2096)", function()
+  local subdir = "lost-clear-alone-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  clear_then_load(context, {before = "good", clear = "lost", held = 0})
+  assert_equal(#context.lost_engine_calls, 1, "the first clear was lost")
+  local clears = context.calls_named("clearBuffer")
+  assert_equal(#clears, 1, "the gate sent the clear again")
+  assert_equal(clears[1].args[1], 1)
+  assert_equal(buffer.path, nil)
+  assert_equal(S.lib.buffers.status(2), "empty")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "")
 end)
 
 -- #2064: when the arrived load was refused too (under the engine's lower
