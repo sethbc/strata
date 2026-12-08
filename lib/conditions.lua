@@ -4,9 +4,11 @@
 -- of a step's condition (one of the 78 strings of M.values), the neighbor
 -- rule, and fill: the latch (the seq_fill param, lib/sequencer.lua's) or
 -- any holder, a grid key of two kinds: the strip's fill key, "grid:<port>"
--- (held until its release or the grid's removal; a page change leaves it),
--- and the voices page's perform FL, "grid:<port>:<pane>:<line>" (which a
--- page change of its pane also ends). The sequencer asks it in
+-- (held until its release or the port's forget: the grid's removal or
+-- re-attach, a rotation, an outside size change, cleanup; a page change
+-- leaves it), and the voices page's perform FL, "grid:<port>:<pane>:<line>"
+-- (its release, a page, side or half change of its pane or the port's
+-- forget ends it). The sequencer asks it in
 -- begin_voice_step, before the probability draw. Nothing here is stored:
 -- the passes, the outcomes and the holders live only while Strata runs.
 -- It sends nothing and never yields. See docs/notes/lua/conditions.md.
