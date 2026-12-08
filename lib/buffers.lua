@@ -455,6 +455,28 @@ return function(S)
     end
   end
 
+  -- (#2105) A take bound provisionally (#1694) that no report showed
+  -- reached the engine while its check can still find it lost
+  -- (S.lib.record.unshown_take): the slot reads as an undecided one (status,
+  -- BUFFER's row) and nothing saves it until its evidence, a clean check or
+  -- the verdict. Inside, the bind stands: its settings stay editable
+  local function unconfirmed_take(slot)
+    local buffer = S.buffers[slot]
+    return buffer.loaded and not buffer.recording and not buffer.finishing
+      and S.lib.record.unshown_take(slot) ~= nil
+  end
+  local shown_unconfirmed = {}
+  -- After every report and check answer: a take confirmed or given up
+  -- since redraws and is remembered (buffers.data names it then)
+  function M.note_confirmations()
+    local changed = false
+    for slot = 1, NUM_BUFFERS do
+      local now = unconfirmed_take(slot)
+      if (shown_unconfirmed[slot] or false) ~= now then shown_unconfirmed[slot], changed = now, true end
+    end
+    if changed then buffer_display_changed() end
+  end
+
   -- (#2064) The slot's undecided candidates while it still shows the state
   -- that holds them, unverified and neither loaded nor recording, else nil
   local function undecided_of(buffer)
@@ -1316,6 +1338,10 @@ return function(S)
       print("buffer " .. slot .. " is recording, nothing to save yet")
       return "busy"
     end
+    if unconfirmed_take(slot) then
+      print("buffer " .. slot .. "'s take awaits the engine's word, nothing to save yet")
+      return "busy"
+    end
     if buffer.confirm_since ~= nil then
       header_flash("buf " .. slot .. " loading")
       print("buffer " .. slot .. " is loading, nothing to save yet")
@@ -2028,7 +2054,8 @@ return function(S)
       if unshown and unshown == S.lib.record.state(slot) and not buffer.finishing then unshown = nil end
       local stands_for = buffer.kept_state or (unshown and unshown.previous and M.weigh_load_in_flight(slot, unshown.previous)) or buffer
       paths[slot], starts[slot], own_path = saved_of(stands_for)
-      settings[slot] = S.lib.samples.stored_own(slot, own_path or false)
+      settings[slot] = S.lib.samples.stored_own(slot, own_path or false,
+        stands_for ~= buffer and stands_for ~= buffer.kept_state and unshown.number or nil)
     end
     return {version = BUFFER_DATA_VERSION, paths = paths, starts = starts, settings = settings}
   end
@@ -2181,7 +2208,10 @@ return function(S)
   -- use them, the restore. A start that fails before the restore leaves
   -- S.buffers_loaded false, so cleanup() does not save (#72)
   S.register_start(S.constants.START_ORDER.buffer_polls, function()
-    S.buffer_polls.state = poll.set("bufferState", buffer_state_changed)
+    S.buffer_polls.state = poll.set("bufferState", function(value)
+      buffer_state_changed(value)
+      M.note_confirmations()
+    end)
     if S.buffer_polls.state then
       S.buffer_polls.state:start()
     else
@@ -2350,6 +2380,7 @@ return function(S)
       return "recording"
     end
     if buffer.confirm_since ~= nil then return "loading" end
+    if unconfirmed_take(slot) then return "unsettled" end
     if buffer.loaded then return "loaded" end
     -- The file was refused; the server may have finished the interrupted
     -- replacement. Its numbered cancellation is what releases the slot.
@@ -2365,6 +2396,19 @@ return function(S)
   function M.is_free(slot)
     local status = M.status(slot)
     return status == "empty" or status == "missing"
+  end
+
+  -- (#2105) What BUFFER's row shows of the slot: whether it names what the
+  -- slot holds (a file or a settled take has a path, and a dub into an
+  -- empty slot is a named take once it holds audio, before its path comes
+  -- at "ended", #400; never its name, #436) and whether it is lit as
+  -- holding audio (loaded or recording). An unconfirmed take is neither,
+  -- as an undecided slot. false, false for a slot out of range
+  function M.row(slot)
+    slot = slot_index(slot)
+    if not slot or unconfirmed_take(slot) then return false, false end
+    local buffer = S.buffers[slot]
+    return buffer.path ~= nil or buffer.loaded == true, buffer.loaded == true or buffer.recording == true
   end
 
   -- Whether a save of the slot awaits the engine's bufferSaveResult report

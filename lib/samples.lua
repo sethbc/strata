@@ -119,6 +119,7 @@ return function(S)
   local OWN = {}
   local entries = {}
   local own = {}
+  local before_take = {}   -- (#2105) keep_before_take, take_lost
   local bound = {}
   local listeners = {}
   local listener_errors = {}
@@ -284,7 +285,20 @@ return function(S)
 
   -- A clear, or a take that settled with no audio: the slot's own record goes
   function M.drop_own(slot)
-    if valid_slot(slot) then own[slot] = nil end
+    if valid_slot(slot) then own[slot], before_take[slot] = nil, nil end
+  end
+
+  -- (#2105) A take's record starts (start_take, take_from_file): the
+  -- slot's own record as it was, kept by the take's number, so a "lost"
+  -- verdict on a take bound provisionally (#1694) gives it back
+  -- (take_lost) and nothing of the take remains: edits, onsets, markers
+  local function keep_before_take(slot)
+    before_take[slot] = {number = S.buffers[slot].records_sent, record = own[slot] and copy_record(own[slot])}
+  end
+  function M.take_lost(slot, number)
+    local kept = valid_slot(slot) and before_take[slot]
+    if not kept or kept.number ~= number then return end
+    own[slot], before_take[slot] = kept.record, nil
   end
 
   -- A take's tempo (a synced one's: the clock's at its start) into the
@@ -301,6 +315,7 @@ return function(S)
   -- fresh, with the take's tempo. The caller binds next
   function M.start_take(slot, tempo)
     if not valid_slot(slot) then return end
+    keep_before_take(slot)
     own[slot] = nil
     take_tempo(slot, tempo)
   end
@@ -311,6 +326,7 @@ return function(S)
   -- take's tempo. The file's own record is untouched. The caller binds next
   function M.take_from_file(slot, tempo)
     if not valid_slot(slot) then return end
+    keep_before_take(slot)
     local was = bound[slot]
     if was ~= nil and was ~= OWN then own[slot] = copy_record(was.settings)
     elseif was == nil then own[slot] = nil end
@@ -351,11 +367,15 @@ return function(S)
   -- buffers.data's value for the slot: its take's record when it holds a
   -- take whose record is not at its defaults, else false. `path` (#2098):
   -- the path buffers.data saves for the slot when that is not the one it
-  -- shows (a provisional state's; false for none); nil for the slot's own
-  function M.stored_own(slot, path)
+  -- shows (a provisional state's; false for none); nil for the slot's own.
+  -- `before` (#2105): the number of an unconfirmed take buffers.data saves
+  -- the slot as before: the record from before that take
+  function M.stored_own(slot, path, before)
     if path == nil and valid_slot(slot) then path = S.buffers[slot].path end
     if not valid_slot(slot) or path ~= scratch_take_path(slot) then return false end
     local record = own[slot]
+    local kept = before ~= nil and before_take[slot]
+    if kept and kept.number == before then record = kept.record end
     if not record or is_default(record) then return false end
     return copy_record(record)
   end

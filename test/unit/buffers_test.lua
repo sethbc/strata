@@ -1621,6 +1621,201 @@ for _, kind in ipairs({"plain", "dub"}) do
   end)
 end
 
+-- #2105: a take bound provisionally from a repeat of the old length
+-- (#1694), with no report showing it reached the engine and its check
+-- still able to find it lost, is unconfirmed: the slot reads as an
+-- undecided one (status "unsettled", its row "-" with wait), nothing saves
+-- it, and a scene never carries its file; its evidence or a clean check
+-- confirms it, a "lost" verdict gives the slot back to what the engine holds
+local function buffer_row(context, slot, framed)
+  if framed then next_frame(context) else redraw() end
+  local page = local_value("BUFFER_PAGE")
+  for _, entry in ipairs(context.screen.texts) do
+    if entry.x == page.slot_x and entry.align == "left" and entry.y > 8 and entry.y < HINT_ROW_Y
+      and tonumber(entry.text) == slot then
+      local parts = {}
+      for _, other in ipairs(h.texts_on_row(context, entry.y)) do
+        if select(1, h.text_span(other)) >= page.slot_x then parts[#parts + 1] = other.text end
+      end
+      return table.concat(parts, " ")
+    end
+  end
+end
+local function saves_sent(context) return #context.calls_named("saveBufferRequest") end
+local function holds_string(value, wanted, seen)
+  if value == wanted then return true end
+  if type(value) ~= "table" then return false end
+  seen = seen or {}
+  if seen[value] then return false end
+  seen[value] = true
+  for key, item in pairs(value) do
+    if holds_string(key, wanted, seen) or holds_string(item, wanted, seen) then return true end
+  end
+  return false
+end
+
+test("a plain take lost on its own: the row shows - wait, no save and no scene carries it, then good.wav (#2105)", function()
+  local context, S, buffer, period = lone_lost_take("plain", "lost")
+  show_page("BUFFER")
+  assert_true(buffer.loaded and buffer.take_number == buffer.records_sent, "bound inside, provisionally (#1694)")
+  assert_equal(S.lib.buffers.status(2), "unsettled", "the slot reads as undecided")
+  assert_equal(buffer_row(context, 2), "2 - wait", "its row names no file")
+  context.clear_engine_calls()
+  local sent, why = save_buffer(2)
+  assert_true(not sent, "no save of an unconfirmed take: " .. tostring(why))
+  assert_true(not save_buffer_loop(2), "nor of its loop")
+  assert_equal(saves_sent(context), 0, "no save sent")
+  capture_scene(1)
+  assert_true(not holds_string(S.scenes[1], scratch_take_path(2)), "a scene captured meanwhile carries no scratch file")
+  context.engine_answers_checks = true
+  clear_buffer(5)   -- a counted command: the next check
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  for _ = 1, 3 do context.clock.run_for(period); state_report(context, 2, buffer.loads_sent, 4) end
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  assert_equal(buffer_row(context, 2), "2 good 4.0s", "the verdict gives back what the engine holds")
+end)
+
+test("a plain take whose reports are late: - wait until its ended receipt, then its own length names it (#2105)", function()
+  local context, S, buffer = lone_lost_take("plain", "arrived")
+  show_page("BUFFER")
+  assert_equal(buffer_row(context, 2), "2 - wait", "no report showed it arrived yet")
+  local number = buffer.records_sent
+  context.polls.fire("recordState", -(((number * 4) + 2) * 8 + 1))   -- its numbered ended receipt
+  assert_equal(S.lib.record.unshown_take(2), nil, "the receipt shows it arrived")
+  -- as on the base, a take K3 stopped and ended before its length waits
+  -- for its own length (#1694, #1712): never the repeat of the old one
+  assert_equal(S.lib.buffers.status(2), "finishing")
+  assert_equal(buffer_row(context, 2), "2 - REC")
+  state_report(context, 2, buffer.loads_sent, 1.2)   -- its own length
+  assert_equal(S.lib.buffers.status(2), "loaded")
+  assert_equal(buffer_row(context, 2), "2 take 2 1.2s", "the take, named")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), scratch_take_path(2), "buffers.data names it")
+  context.clear_engine_calls()
+  assert_true(save_buffer(2), "a save works")
+  assert_equal(saves_sent(context), 1)
+end)
+
+test("a plain take whose reports are lost, confirmed by a clean check: its row names it from the answer on (#2105)", function()
+  local context, S, buffer = lone_lost_take("plain", "arrived")
+  show_page("BUFFER")
+  assert_equal(buffer_row(context, 2), "2 - wait")
+  context.engine_answers_checks = true
+  clear_buffer(5)   -- a counted command: the next check
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds * 3 + 1)
+  assert_equal(buffer_row(context, 2, true), "2 take 2 4.0s", "named from the answer, redrawn, no report since")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), scratch_take_path(2))
+end)
+
+-- #2105, decision 2: a provisionally bound take is edited and analyzed as
+-- before (#1694), and after a "lost" verdict nothing of it remains: the
+-- record of what the slot holds again is as it was, onsets and edits
+-- included, and a new take starts clean
+local ONSETS = {first = {10000, 30000}, second = {5000, 20000, 40000}}
+local function onsets_answer(context, S, count, frames, onsets)
+  local strengths = {}
+  for index = 1, #onsets do strengths[index] = "0.500" end
+  local text = table.concat({"strata-onsets 1", "slot 2", "frames " .. frames, "rate 48000",
+    "onsets " .. table.concat(onsets, " "), "strengths " .. table.concat(strengths, " ")}, "\n") .. "\n"
+  util.make_dir(S.lib.scenes.scene_data_dir)
+  local file = io.open(S.lib.scenes.scene_data_dir .. "buf2.onsets", "w"); file:write(text); file:close()
+  context.polls.fire("bufferOnsets", ((count * 2) * S.constants.NUM_BUFFERS) + 1)
+  context.clock.run_for(0.05)
+end
+-- a record's fields in key order (tabutil_text follows the table's own
+-- order, which a copied record need not keep)
+local function record_text(record)
+  local keys, parts = {}, {}
+  for key in pairs(record) do keys[#keys + 1] = key end
+  table.sort(keys)
+  for _, key in ipairs(keys) do
+    local value = record[key]
+    parts[#parts + 1] = key .. "=" .. (type(value) == "table" and tabutil_text(value) or tostring(value))
+  end
+  return table.concat(parts, "; ")
+end
+local function analyses_sent(context)
+  local count = 0
+  for _, call in ipairs(context.engine_calls) do if call.name == "analyzeBuffer" and call.args[1] == 1 then count = count + 1 end end
+  return count
+end
+for _, over in ipairs({"a file", "a take"}) do
+  test("a lost take over " .. over .. " analyzed in its window leaves nothing behind (#2105)", function()
+    local context = load_strata({ data_subdir = "lost-take-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function record_state(state) context.polls.fire("recordState", -(((buffer.records_sent * 4) + state) * 8 + 1)) end
+    -- the engine's peaks file of 2 s, the markers' frames (lib/waveforms.lua)
+    local parts = {}
+    for index = 1, 64 do parts[index] = "0.500" end
+    util.make_dir(S.lib.scenes.scene_data_dir)
+    local peaks = io.open(S.lib.scenes.scene_data_dir .. "buf2.peaks", "w")
+    peaks:write("strata-peaks 1\nslot 2\nframes 96000\nrate 48000\ngeneration 1\npeaks " .. table.concat(parts, " ") .. "\n")
+    peaks:close()
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 2)
+    context.clock.run_for(4)
+    if over == "a take" then
+      params:set("record_duration", 2)
+      record_buffer(2); context.clock.run_for(0.2)
+      record_state(1); state_report(context, 2, buffer.loads_sent, 0)
+      context.clock.run_for(2.1)
+      state_report(context, 2, buffer.loads_sent, 2); record_state(2)
+      assert_equal(buffer.name, "take 2", "a take the engine reported")
+      context.clock.run_for(0.2)   -- its peaks read
+    end
+    local analyzed = 0
+    assert_true(S.lib.samples.set(2, "tempo", 100)); assert_true(S.lib.samples.set(2, "mode", 3))
+    S.lib.slices.make(2); analyzed = analyzed + 1
+    onsets_answer(context, S, analyzed, 96000, ONSETS.first)
+    assert_equal(#S.lib.samples.settings(2).markers, #ONSETS.first + 1, "the onsets made its markers")
+    local before = record_text(S.lib.samples.settings(2))
+    local held_number = buffer.take_number
+    -- a take, lost on its way, bound provisionally from the periodic 2 s
+    params:set("record_duration", 2)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)   -- every command so far answered
+    context.engine_answers_checks = false
+    context.clear_engine_calls()
+    context.lose_engine_call("recordBufferRequest")
+    record_buffer(2); context.clock.run_for(1.2); state_report(context, 2, buffer.loads_sent, 2)
+    record_buffer(2)   -- K3
+    for _ = 1, 2 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 2) end
+    context.clock.run_for(2)
+    assert_equal(#context.lost_engine_calls, 1, "the take lost on its way")
+    assert_true(buffer.take_number == buffer.records_sent and S.lib.samples.is_bound(2), "bound provisionally")
+    assert_true(S.lib.samples.set(2, "tempo", 111), "its settings editable (#1694)")
+    assert_true(S.lib.samples.set(2, "mode", 3))
+    S.lib.slices.make(2)
+    assert_equal(analyses_sent(context), 1, "analyzed in its window")
+    analyzed = analyzed + 1
+    onsets_answer(context, S, analyzed, 96000, ONSETS.second)
+    assert_equal(#S.lib.samples.settings(2).markers, #ONSETS.second + 1, "its onsets made its markers")
+    save_buffers_to_disk()
+    local saved = context.tab.load(context.data_dir .. "strata/buffers.data").settings[2]
+    assert_equal(over == "a take" and saved.tempo or saved, over == "a take" and 100 or false,
+      "buffers.data keeps the record from before the take")
+    -- the verdict
+    context.engine_answers_checks = true
+    clear_buffer(5)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    for _ = 1, 3 do context.clock.run_for(2.25); state_report(context, 2, buffer.loads_sent, 2) end
+    assert_equal(S.lib.buffers.status(2), "loaded")
+    assert_equal(buffer.take_number, held_number, "what the engine holds")
+    assert_equal(record_text(S.lib.samples.settings(2)), before, "its record as it was, onsets and tempo")
+    if over == "a file" then
+      assert_equal(S.lib.samples.stored_own(2, scratch_take_path(2)), false, "the scratch path has no record")
+    end
+    -- a new take on the slot inherits nothing of the lost one
+    record_buffer(2); context.clock.run_for(0.2)
+    record_state(1); state_report(context, 2, buffer.loads_sent, 0)
+    context.clock.run_for(2.1)
+    state_report(context, 2, buffer.loads_sent, 2); record_state(2)
+    assert_true(S.lib.samples.settings(2).tempo ~= 111, "no tempo of the lost take")
+  end)
+end
+
 -- #2104: seven loads of one slot lost in one check span (BUFFER_STATE_LOADS
 -- of them) leave the engine's count a whole wrap behind Lua's, so its
 -- reports of good.wav (load 1) carry Lua's number again. With the take

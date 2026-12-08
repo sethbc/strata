@@ -615,6 +615,8 @@ return function(S)
     -- as a canceled replace take is: the slot as before it, decided by the
     -- next length (an overdub's slot too: stop_estimated, cancel_recording)
     if settled then take.stop_estimated = true end
+    -- (#2105) nothing of a provisional bind remains: the record before it
+    S.lib.samples.take_lost(slot, take.number)
     take.lost_seconds = buffer.seconds
     -- If the gate provisionally lost this start, the preceding readable
     -- file's own pre-command length can still settle its existing selection.

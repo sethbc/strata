@@ -378,21 +378,15 @@ return function(S)
     return cache.cut[max_width]
   end
 
-  -- A slot with no name (nothing loaded or recorded) shows "-"; a free one
-  -- (S.lib.buffers.is_free: empty, or a remembered file missing on start)
-  -- shows no seconds either. What the slot holds says so, never its name (a
-  -- file may be called "empty", #436): a file or a settled take has a path,
-  -- and a dub into an empty slot is a named take once it holds audio
-  -- (loaded, before its path comes at "ended", #400)
-  local function slot_has_name(buffer)
-    return buffer.path ~= nil or buffer.loaded
-  end
-
-  -- The name a row draws, uncut: the slot's own, a missing slot's
-  -- remembered file (S.lib.buffers.missing_file, #877), else nil ("-"; a
-  -- remembered path with no file name after its last "/" too)
+  -- A slot with no name (nothing loaded or recorded, or an undecided one)
+  -- shows "-"; a free one (S.lib.buffers.is_free: empty, or a remembered
+  -- file missing on start) shows no seconds either. What the slot holds
+  -- says so (S.lib.buffers.row, #2105), never its name (#436). The name a
+  -- row draws, uncut: the slot's own, a missing slot's remembered file
+  -- (S.lib.buffers.missing_file, #877), else nil ("-"; a remembered path
+  -- with no file name after its last "/" too)
   local function slot_shown_name(slot, buffer)
-    if slot_has_name(buffer) then return buffer.name end
+    if S.lib.buffers.row(slot) then return buffer.name end
     local missing = S.lib.buffers.missing_file(slot)
     local file = missing and missing:match("[^/]*$")
     if file == nil or file == "" then return nil end
@@ -474,7 +468,7 @@ return function(S)
     local level = 2
     if selected then
       level = 15
-    elseif buffer.loaded or buffer.recording then
+    elseif select(2, S.lib.buffers.row(slot)) then
       level = 6
     end
     screen.level(level)
