@@ -520,6 +520,10 @@ test("the cuts comparison's version is the whole version sclang -v reports, so o
     ["sclang 3.14.1-dev (Built from branch 'develop')"] = "3.14.1-dev",
     ["sclang 3.14.10 (Built from tag 'Version-3.14.10')"] = "3.14.10",
     ["sclang 3.13.0 (Built from tag 'Version-3.13.0')"] = "3.13.0",
+    ["sclang 3.14.1+dfsg-1 (Built from  '' [na])"] = "3.14.1+dfsg-1",  -- a distribution's package
+    ["sclang 3.14.1.dev (Built from branch 'develop')"] = "3.14.1.dev",
+    ["sclang 3.14.1-beta1 (Built from tag 'Version-3.14.1-beta1')"] = "3.14.1-beta1",
+    ["sclang 3.14.1\r\n"] = "3.14.1",  -- a line ending in CR LF, nothing after the version
   }
   for text, version in pairs(reports) do
     assert_equal(sclang_version_in(text), version, "the version in: " .. text)
