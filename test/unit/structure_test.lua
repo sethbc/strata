@@ -2293,13 +2293,14 @@ local function stale_reads(text)
     elseif call.form == "functional" then
       target, finish = blanked:match("^%(%s*[^,()]-,%s*([%w_]+)%s*%)()", call.after)
     else
-      target, finish = blanked:match("^%s*,%s*([%w_]+)%s*%)()", call.after)
+      target, finish = blanked:match("^'?%s*,%s*([%w_]+)%s*%)()", call.after)
     end
     local first = line_at(code, call.offset)
     local span = table.concat(lines, "\n", math.max(1, first - 1), finish and line_at(code, finish - 1) or first)
     if not target then
-      table.insert(stale, "readData: " .. lines[first])
-    elseif not span:match(target .. "%s*=%s*this%.freshReadArray%(") then
+      table.insert(stale, "readData's array is not one name, so its freshness cannot be read (write "
+        .. "file.readData(array) after array = this.freshReadArray(n)): " .. lines[first])
+    elseif not span:match("%f[%w_]" .. target .. "%s*=%s*this%.freshReadArray%(") then
       table.insert(stale, target .. ": " .. lines[first])
     end
   end
@@ -2322,6 +2323,15 @@ test("every engine readData reads into a fresh array (#131)", function()
   end
   assert_equal(table.concat(missed, " | "), "", "caught: a reused array in each spelling (a list of arguments is unread)")
   assert_equal(table.concat(flagged, " | "), "", "allowed: a fresh array in each spelling")
+  -- round 1: the fresh array is the call's own, its whole name; a quoted
+  -- selector's array is read; an array that is not one name says so
+  assert_equal(#stale_reads("otherchunk = this.freshReadArray(8);\nfile.readData(chunk);"), 1,
+    "caught: another array made fresh (a longer name ending in the array's)")
+  assert_equal(#stale_reads("chunk = this.freshReadArray(8);\nfile.perform('readData', chunk);"), 0,
+    "allowed: a fresh array read through perform's quoted selector")
+  local unread = stale_reads("file.performList(\\readData, [chunk]);")[1] or ""
+  assert_true(unread:find("is not one name", 1, true) ~= nil and unread:find("performList", 1, true) ~= nil,
+    "an array that is not one name is named as such, with its line: " .. unread)
   local total = 0
   for _, file in ipairs(engine_files()) do
     local stale = stale_reads(file.text)
