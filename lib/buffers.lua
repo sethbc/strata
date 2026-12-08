@@ -2134,7 +2134,8 @@ return function(S)
     local buffer = S.buffers[slot]
     local rollback = buffer.load_rollback
     if buffer.confirm_since == nil and buffer.checking_load == nil and not buffer.recording
-      and not buffer.finishing and buffer.settled_empty ~= "kept take" and buffer.kept_state == nil and undecided_of(buffer) == nil
+      and not buffer.finishing and buffer.settled_empty ~= "kept take" and buffer.settled_empty ~= "unverified"
+      and buffer.kept_state == nil and undecided_of(buffer) == nil
       and not buffer.awaiting_zero and buffer.loads_resolved >= buffer.loads_sent
       and not (rollback and rollback.applied) and S.lib.record.unshown_take(slot) == nil then
       buffer.last_settled_state = M.shown_state(slot)

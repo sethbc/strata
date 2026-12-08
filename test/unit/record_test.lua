@@ -1333,6 +1333,30 @@ test("a refusal retracts its readable selection while an earlier load is undecid
   end
 end)
 
+-- #2112, round 1: the unverified state that refusal leaves is no state Lua
+-- can name, so the slot's last settled state stays the file it held, which
+-- the fallbacks that save it (#2104, #2107, #2143) keep, never ""
+test("an unverified arm state is never the slot's last settled state (#2112)", function()
+  local c = load_strata(); finish_startup(c)
+  local S = local_value("S"); local b = S.buffers[1]
+  local path = c.audio_dir .. "same.wav"
+  c.audio.files[path] = {2, 16 * 32000, 32000}
+  load_buffer(1, path, 0.125); slot_report(c, 1, 0); slot_report(c, 1, 3)
+  load_buffer(1, c.audio_dir .. "unconfirmed.wav")
+  load_buffer(1, path, 0.375); slot_report(c, 1, 3)
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1)
+  local rejected = b.loads_sent * 16
+  late_report(c, 1, 0)
+  record_buffer(1); late_report(c, 1, 3); slot_report(c, 1, 3)
+  c.polls.fire("bufferLoadFailed", rejected)
+  assert_equal(S.lib.buffers.status(1), "unsettled")
+  save_buffers_to_disk()   -- remember() notes the settled state
+  local settled = b.last_settled_state
+  assert_true(settled ~= nil and settled.settled_empty ~= "unverified", "never the unverified state")
+  assert_equal(settled.path, path, "the file the slot held")
+end)
+
 test("a delayed replacement supersedes a long file check but still resolves earlier short loads (#1737)", function()
   for _, arrival in ipairs({"before command", "after arm", "after length"}) do
     h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128,
