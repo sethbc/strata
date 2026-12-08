@@ -91,23 +91,13 @@ return function(S)
     return 1
   end
 
-  -- Pick a voice into a page state, and redraw the grid
-  local function pick_into(state, voice_idx)
-    state.voice = voice_idx
-    grid_redraw()
-  end
-
-  -- Pick the port's voice (a press on side 1, a voice key of side 2). A
-  -- port with no grid or a voice out of range does nothing
+  -- Pick the port's voice (a press on side 1, a voice key of side 2, each
+  -- with its pane's port). A port with no grid or a voice out of range
+  -- does nothing
   function M.pick(port, voice_idx)
     if S.grids[port] == nil or not valid_voice(voice_idx) then return end
-    pick_into(port_page_state(port, true), voice_idx)
-  end
-
-  -- A pick from the pane's own keys, through pane.state()
-  local function pane_pick(pane, voice_idx)
-    if S.grids[pane.port] == nil or not valid_voice(voice_idx) then return end
-    pick_into(pane.state(), voice_idx)
+    port_page_state(port, true).voice = voice_idx
+    grid_redraw()
   end
 
   -- Values ------------------------------------------------------------------
@@ -342,7 +332,7 @@ return function(S)
     elseif x == LANE_SIDE.b_x then
       pane.press_as(x, line, LANE_SIDE.b_role)
     elseif x >= LANE_SIDE.first_voice_x then
-      pane_pick(pane, x - LANE_SIDE.first_voice_x + 1)
+      M.pick(pane.port, x - LANE_SIDE.first_voice_x + 1)
     end
   end
 
@@ -537,7 +527,7 @@ return function(S)
         end
         return
       end
-      if z == 1 then pane_pick(pane, y) end
+      if z == 1 then M.pick(pane.port, y) end
       pane.step_key(x, y, z, y, x, loop_second(pane))
     end,
     redraw = function(pane, led)
