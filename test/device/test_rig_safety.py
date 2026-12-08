@@ -1,7 +1,9 @@
 """What can harm the player's data or leave the device changed (F20 of the
 final review before 4.0): every check runs on stand-ins, with no device."""
 import ast
+import contextlib
 import glob
+import io
 import json
 import os
 import re
@@ -364,6 +366,72 @@ class SetAsideWindow(unittest.TestCase):
                     self.assertEqual(state["folders"]["49:7:200.0"], {"performance": "auto", "buffer_seconds": 60})
                     self.assertIsNone(rig.read_json(section7.ORIGINAL, None))
                 self.assertEqual(state["folders"]["player"], player)
+
+    def test_a_legacy_tier_file_s_line_says_from_rig_log_which_folder_it_holds(self):
+        # round 2 of #2049: a tier-original.json a rig before #2049 kept records no window. The old `step tier` ran
+        # unwindowed, so inside another step's window too: then the file holds a first-run folder's auto, and setting
+        # SETUP back to it would write over the player's own choice. rig.log's start-up checks (logged before every
+        # step) say whether a window was open when each `tier forced` line was written
+        import rig as rig_module
+        import section7
+        import startup
+
+        def checks(set_aside):
+            lines = ["dust/data/" + set_aside] if set_aside else ["dust/data/strata"]
+            ok, detail, advice = startup.kept_check(lines, set_aside)
+            # as Rig.check logs them
+            return ["start-up checks (startup/startup-100000.txt):\n" + startup.format_checks([{
+                "ok": ok, "detail": detail, "advice": advice,
+                "name": "no kept data folder but the rig's own open window (the data is not left set aside)"}])]
+        forced = ["tier forced: setting standard 16 s, running standard with 16 s slots"]  # as force_tier logs it
+        legacy = {"performance": "auto", "buffer_seconds": 60}
+        logs = {"inside": checks(WINDOW) + forced + checks(WINDOW) + forced,
+                "outside": checks(None) + forced,
+                "both": checks(None) + forced + checks(WINDOW) + forced,
+                "no force logged": checks(WINDOW),
+                "no rig.log": None,
+                "a failed check before the force": [checks(WINDOW)[0].replace("ok  ", "FAIL")] + forced,
+                "a force before any check": forced + checks(WINDOW) + forced}
+        for case, log in logs.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as out:
+                rig = rig_module.Rig("offline", out)
+                rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
+                rig.write_json_atomic("tier-original.json", legacy)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for entry in log or []:
+                        rig.log(entry)
+                sent = []
+
+                def ssh(command, **_):
+                    sent.append(command)
+                    if command.startswith("test -d"):
+                        return ""
+                    if command == norns.WINDOW_LISTING:
+                        return "%s 49:7:100.0\n" % WINDOW
+                    raise AssertionError(command)
+                rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")))
+                for call in (lambda: section7.tier(rig), lambda: section7.tier(rig, "standard", 16)):
+                    with self.assertRaises(norns.RigError) as caught:
+                        call()
+                    text = str(caught.exception)
+                    self.assertIn("records no window", text)
+                    self.assertIn("SETUP", text)
+                    if case == "inside":
+                        self.assertIn("set nothing in SETUP", text)
+                        self.assertIn(WINDOW, text)
+                        self.assertNotIn("set them back", text)
+                    elif case == "outside":
+                        self.assertIn("set them back", text)
+                        self.assertNotIn("set nothing in SETUP", text)
+                    else:
+                        # the rig cannot tell: both cases, how to tell them apart, and nothing written unless shown
+                        self.assertIn("cannot tell", text)
+                        self.assertIn("set aside by the rig's first run", text)
+                        self.assertIn("write nothing over it", text)
+                        self.assertIn("just remove", text)
+                        self.assertIn("set them back", text)
+                self.assertEqual(rig.read_json(section7.ORIGINAL, None), legacy)
+                self.assertFalse(any("set_setting" in c for c in sent), sent)
 
     def test_file_start_refuses_an_occupied_slot_before_keeping_or_loading_anything(self):
         import judge
