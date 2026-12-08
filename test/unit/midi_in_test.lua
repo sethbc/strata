@@ -1124,6 +1124,73 @@ test("#1888: a key let go during a fade hands the own note to the fade without a
   assert_near(params:get("v1_buf_rate"), 1, 1e-9, "the landing: the scene's rate, the keys up")
 end)
 
+-- #1932: under latch, A3 held on voice 1 (buffer 2, key 64) while the
+-- morph stands at 0.4 between scene 1 (rate 0.5) and scene 2 (rate 2):
+-- the key holds its rate. Let go, the rate is handed back to the morph's
+-- blend at the release (the morph clock's next apply), so the morph's next
+-- small move changes it by that move's share of the blend alone, never a
+-- jump from the key's rate to the blend
+test("#1932: a key let go mid-morph hands the own rate back to the morph at the release, so its next move does not jump", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  held_from(S, 3)
+  if not S.voices[1].active then toggle_voice(1) end
+  local low, high = 0.5, 2
+  params:set("v1_buf_rate", low)
+  capture_scene(1)
+  params:set("v1_buf_rate", high)
+  capture_scene(2)
+  params:set("v1_buf_rate", low)
+  params:set("midi_note_off", 1)
+  midi_event({144, HELD.chord[1], 90})
+  context.clock.run_for(0.2)
+  local key_rate = 2 ^ ((HELD.chord[1] - 64) / 12)
+  params:set("morph", 0.4)
+  context.clock.run_for(0.5)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the key held at morph 0.4: its rate")
+  midi_event({128, HELD.chord[1], 0})
+  context.clock.run_for(0.3)
+  local blend = low + 0.4 * (high - low)
+  local released = params:get("v1_buf_rate")
+  assert_near(released, blend, 1e-6, "let go: the rate handed back to the morph's blend at the release")
+  assert_true(S.lib.notes.slots(1)[1] ~= nil, "the latched note sounds on")
+  params:set("morph", 0.41)
+  context.clock.run_for(0.5)
+  local moved = params:get("v1_buf_rate")
+  local cents = math.abs(1200 * math.log(moved / released) / math.log(2))
+  local share = 1200 * math.log((low + 0.41 * (high - low)) / blend) / math.log(2)
+  assert_true(cents <= share + 1e-6, "the next move changes the rate by its share of the blend alone: "
+    .. string.format("%.1f cents, the blend's %.1f", cents, share))
+end)
+
+-- #1932: a recall after the morph's last apply holds the sound, so a key
+-- let go then hands nothing back to the morph: the rate stays the key's,
+-- as after any recall, and the morph's clock does not start
+test("#1932: a key let go after a recall over the morph leaves the own rate as the recall left it", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  held_from(S, 3)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_buf_rate", 0.5)
+  capture_scene(1)
+  params:set("v1_buf_rate", 2)
+  capture_scene(2)
+  params:set("midi_note_off", 1)
+  midi_event({144, HELD.chord[1], 90})
+  params:set("morph", 0.4)
+  context.clock.run_for(0.5)
+  recall_scene(2, 0)
+  context.clock.run_for(0.2)
+  local key_rate = 2 ^ ((HELD.chord[1] - 64) / 12)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the recall keeps the held key's rate")
+  midi_event({128, HELD.chord[1], 0})
+  assert_equal(S.morph_clock, nil, "the morph's clock does not start")
+  context.clock.run_for(0.3)
+  assert_near(params:get("v1_buf_rate"), key_rate, 1e-9, "the latched note keeps the key's rate")
+end)
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb
