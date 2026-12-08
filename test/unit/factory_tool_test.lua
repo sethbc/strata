@@ -1657,6 +1657,40 @@ test("rules: a set.params line of an option or binary param holding a fraction, 
     "whole values in range pass:\n" .. listed(problems))
 end)
 
+test("rules: a scene entry of an option or binary param holding a fraction fails as its set.params line would (#2091)", function()
+  local verify = tool("verify")
+  local dir = built_copy("fraction-scene")
+  with_session({tier = "standard"}, function()
+    assert_equal(params:lookup_param("filter_type").t, params.tOPTION, "filter_type is an option")
+    assert_equal(params:lookup_param("v1_mute").t, params.tBINARY, "v1_mute is a binary")
+  end)
+  change_data(dir .. "probe/set.scenes.data", function(scenes)
+    scenes[1].data.filter_type = 1.5
+    scenes[1].data.voices[1].values.mute = 0.5
+  end)
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  local function count(text)
+    local found = 0
+    for _, problem in ipairs(problems) do
+      if problem:find(text, 1, true) then found = found + 1 end
+    end
+    return found
+  end
+  assert_true(not ok, "the rules fail:\n" .. listed(problems))
+  assert_equal(count("probe: scene 1's filter_type = 1.5 is not a whole number (an option param"), 1,
+    "the set, the scene, the key and the option's rule named once:\n" .. listed(problems))
+  assert_equal(count("probe: scene 1's v1_mute = 0.5 is not 0 or 1 (a binary param"), 1,
+    "the set, the scene, the key and the binary's rule named once:\n" .. listed(problems))
+  -- a whole number written 2.0 is taken, as the loader takes it
+  change_data(dir .. "probe/set.scenes.data", function(scenes)
+    scenes[1].data.filter_type = 2.0
+    scenes[1].data.voices[1].values.mute = 1.0
+  end)
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "filter_type") and not names(problems, "v1_mute"),
+    "whole values in range pass:\n" .. listed(problems))
+end)
+
 test("verify reads back only the lines the load applied, and names a line with no number as such (#1905)", function()
   local verify = tool("verify")
   -- the set's audio file gone: the load skips its slot line, which the read-back must not blame

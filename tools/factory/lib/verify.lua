@@ -469,6 +469,19 @@ end
 -- with none (text, file). r.set's own reader, so the two never drift (#1904)
 local range_of = recipe.range_of
 
+-- What norns would change in a value of an option or binary param, as the
+-- rest of a problem's text, or nil: Option:set floors a fraction, and
+-- Binary:set makes any value above 0 a 1 (#2083). The set.params lines and
+-- the scenes' entries both read it (#2091), so one holds what the other does
+local function discrete_fault(param, value)
+  if param.t == params.tOPTION and value % 1 ~= 0 then
+    return "is not a whole number (an option param: norns floors it)"
+  elseif param.t == params.tBINARY and value ~= 0 and value ~= 1 then
+    return "is not 0 or 1 (a binary param: norns makes any value above 0 a 1)"
+  end
+  return nil
+end
+
 local function check_params(S, set_dir, problem)
   local text = read_bytes(set_dir .. files(S).params)
   if not text then
@@ -497,14 +510,8 @@ local function check_params(S, set_dir, problem)
         -- the loader rounds it: the set would play another value (#1906)
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (a number param:"
           .. " the load rounds it)")
-      elseif param.t == params.tOPTION and value % 1 ~= 0 then
-        -- norns' Option:set floors it: another value again (#2083)
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (an option param:"
-          .. " the load floors it)")
-      elseif param.t == params.tBINARY and value ~= 0 and value ~= 1 then
-        -- norns' Binary:set makes any value above 0 a 1 (#2083)
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not 0 or 1 (a binary param: the load"
-          .. " makes any value above 0 a 1)")
+      elseif discrete_fault(param, value) then
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " " .. discrete_fault(param, value))
       end
     end
   end
@@ -514,7 +521,9 @@ end
 -- Each populated scene's values inside the standard tier's ranges (#1362:
 -- set.params is only the first scene's state): every number entry the
 -- script lists for the scene (S.lib.scenes.scene_entries) whose param has
--- a range, but those RULES.standard_exempt names; a problem each
+-- a range, but those RULES.standard_exempt names, and an option's or a
+-- binary's entry a value norns would not change (discrete_fault, #2091); a
+-- problem each
 local function check_scene_ranges(S, scenes, problem)
   for slot = 1, S.constants.NUM_SCENES do
     local scene = scenes[slot]
@@ -527,6 +536,9 @@ local function check_scene_ranges(S, scenes, problem)
         if low and (entry.value < low or entry.value > high) then
           problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside the standard"
             .. " tier's range (" .. low .. " to " .. high .. ")")
+        elseif low and discrete_fault(param, entry.value) then
+          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
+            .. discrete_fault(param, entry.value))
         end
       end
     end
