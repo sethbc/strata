@@ -136,7 +136,7 @@ The rows of AGENTS.md's table:
 |---|---|---|---|
 | `setFastLfo(lfo, voice, destination, shape, rate, depth, offset)` `"iiiifff"` | lfo 0-5, voice 0-6, destination 0-4, shape 0-7 | rate 0.003-50, depth 0-1, offset −2..2 | the LFO's node made, set, replaced or moved (above); it writes the voice's note slot 0 channel, so it moves the whole voice in 3.4 |
 | `stopFastLfo(lfo)` `"i"` | lfo 0-5 | | releases a running node; nothing without one |
-| `syncFastLfo(lfo, phase)` `"if"` | lfo 0-5 | phase 0-1 | sets the phase of the place's node |
+| `syncFastLfo(lfo, phase)` `"if"` | lfo 0-5 | phase 0-1 | sets the phase of the place's node and its anchor; while the node writes the sink (a move with a new shape, its new node not made yet) it sets only the anchor, the phase the held new node starts at, advanced by rate × the time since (#2026) |
 | `setScatter(depth, rate, destinations, voices)` `"ffii"` | destinations 0-31 (a bit per destination), voices 0-127 (a bit per voice) | depth 0-1, rate 0.01-1 | scatter's node made, set or released |
 | `setFastOffset(voice, noteSlot, destination, offset)` `"iiif"` | voice 0-6, note slot 0..`fastModNoteSlots` − 1, destination 0-4 | offset −2..2 (after the finiteness check) | one value of the offset node; it creates no node |
 
