@@ -403,7 +403,11 @@
                     // rename no carrier settled ends once, failed unless its
                     // part is already consumed. The part goes first (by
                     // File.delete when the unlink answers blocked), so a
-                    // mover that wakes finds none to install (#2106)
+                    // mover that wakes finds none to install, unless the
+                    // folder refused the delete and lets the rename through
+                    // by then (or the part is a folder with something in
+                    // it): a file then lands after the failed report, and
+                    // nothing reports it (#2106)
                     this.areaCall(\giveUpPeaksMover, mover, ackPath, failPath);
                     if (delivered.not and: { mover[\freed].not }) {
                         var outcome = this.unlinkMoverPart(partPath);
@@ -423,9 +427,10 @@
                     // ambiguous failure, retain the credit until revocation
                     // or the child's successful rename is observable. A part
                     // the unlink cannot remove (blocked: its line too long for
-                    // systemCmd, the unlink refused, or no plain file) is watched for
-                    // peaksMoverTimeout for the child's rename, then the part
-                    // goes (File.delete has no line limit, and the result no
+                    // systemCmd, the unlink refused, or no plain file or not
+                    // inspectable) is watched for peaksMoverTimeout for the
+                    // child's rename, then the part goes unless the folder
+                    // refuses (File.delete has no line limit, and the result no
                     // longer hangs on telling a removal from a rename: no
                     // sweep reaches a part beside its destination, #2116) and
                     // the save fails (#2103); a surviving child may still
