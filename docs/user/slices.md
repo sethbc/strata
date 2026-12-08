@@ -20,7 +20,7 @@ Every one of these conditions must hold, or the voice's slices play the original
 - `scan`: `scan mode` is `one shot`, the scan runs forward, and it follows the tempo: not a scan set to cancel the follow, nor one other than `1.00x` while the clock runs at the file's tempo.
 - `frozen`: the voice is not frozen.
 - `held`: its scan is not held or scrubbed (grid, arc).
-- `grain`: grain position 0, grain pitch 1, spread 0, probability 100%, cloud 1, size and pitch jitter 0, reverse, intervals, arpeggiator and quantize off, and continuous grain mode.
+- `grain`: grain position 0, grain pitch 1, spread 0, probability 100%, cloud density, size and pitch jitter 0, reverse, intervals, arpeggiator and quantize off, and continuous grain mode.
 - `window`: a centered Hann window (shape near the middle, skew centered).
 - `mod`: no modulation of any depth reaches the voice's Stretch inputs: no crossmod slot with a source and a frequency amount, no matrix routing, LFO, LFO on a macro, or scene fade or morph moving a macro, playing on its grain position, pitch, size, density, shape, skew, scan or any control under `grain`, or on master density; no scene fade or morph moving its size, density or scan or the master density (it is prepared once the fade ends or the morph rests); and no scatter on its pitch, position or size.
 - `density`: grain density times master density is between 1 and 200 Hz.
