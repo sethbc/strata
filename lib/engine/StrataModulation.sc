@@ -511,11 +511,11 @@
         place[\running] = true;
     }
 
-    // The channel an engine LFO's move left, which its node fades to 0
-    // over envChangeSeconds (as an envelope route's): the voice whose pitch,
-    // position or size it is stays modulated for sliced Stretch until then
-    // (#2020; stretchSettleUntil, never shortening a standing settle). The
-    // sink is no voice's
+    // The channel a move left (an engine LFO's, an envelope route's),
+    // which its node fades to 0 over envChangeSeconds: the voice whose
+    // pitch, position or size it is stays modulated for sliced Stretch
+    // until then (#2020), through stretchSettleUntil, so a standing settle
+    // (scatter's glide) is never shortened (#2021). The sink is no voice's
     stretchSettleLeft { arg channel;
         numVoices.do({ arg voice;
             var first = this.fastModBlock(voice, 0);

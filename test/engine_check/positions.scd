@@ -19,7 +19,7 @@ var saved = engine.grainControls[voice].copy;
 var compare, position, reading, slope, setGrain, hookReset, values, probe, moved, restarted, before, after, stepFrames, frames, grain;
 var levelBus, levelProbe, level, scanState, checkScanModes, checkOneShot, checkRetriggerRestart, checkSpeed, checkSyncScan;
 var checkRegionRestart, checkRegionHitOneRestart, checkScanControls, withIgnoredLines, nodeCount, checkSyncScanEdges, checkOneShotAgrees;
-var checkStretchScatter, checkPrepareStretchArgs, checkStretchMoveSettle;
+var checkStretchScatter, checkPrepareStretchArgs, checkStretchMoveSettle, checkStretchSettleKept;
 var checkGapReaders, gapPath = h.tempDir +/+ "positions-gap.wav", noteVoice = 3, savedNote = engine.grainControls[noteVoice].copy;
 
 // 3.7's scan state (StrataPositions.sc) for a check def: the mode, the loop
@@ -480,6 +480,37 @@ checkStretchMoveSettle = {
             .format(fade.round(0.0001), fade + 0.1, results.asArray));
 };
 
+// No write shortens a standing settle (#2021, stretchSettleUntil): voice 0
+// leaves a running scatter's mask, settling over scatter's gain glide
+// (scatterGainLagSeconds), and then an envelope route and an engine LFO move
+// off its pitch and position channels: it stays modulated until scatter's
+// glide has ended, then no longer
+checkStretchSettleKept = {
+    var lag = engine.scatterGainLagSeconds, settle = engine.areaState[\positions][\stretchSettle], mod = engine.areaState[\modulation];
+    var routes = engine.areaState[\envelopes][\routes], left, during, after, gone, start;
+    command.(\setFastEnv, 1, 0, 0, 0, 0.5, 0.01, 0.1, 0.8, 1.0, 0.0, 1);
+    command.(\setFastLfo, 1, 0, 1, 3, 0.003, 0.0, 0.5);
+    command.(\setScatter, 0.5, 0.1, 1, 1);
+    h.awaitSync; 0.6.wait;
+    command.(\setScatter, 0.5, 0.1, 1, 0);
+    start = engine.envNow;
+    command.(\setFastEnv, 1, 0, 1, 0, 0.5, 0.01, 0.1, 0.8, 1.0, 0.0, 1);
+    command.(\setFastLfo, 1, 1, 1, 3, 0.003, 0.0, 0.5);
+    left = settle[0] - start;
+    (lag / 2).wait;
+    during = engine.stretchModulated(0);
+    ((lag / 2) + 0.1).wait;
+    after = engine.stretchModulated(0);
+    command.(\stopFastEnv, 1);
+    command.(\stopFastLfo, 1);
+    command.(\setScatter, 0, 0.1, 1, 0);
+    gone = h.waitFor({ routes[1].isNil and: { mod[\lfos][1].isNil } and: { mod[\scatter].isNil } }, 3);
+    h.awaitSync;
+    check.((left > (lag - 0.01)) and: { during } and: { after.not } and: { gone },
+        "positions: an envelope route's and an engine LFO's move off a voice settling after it left scatter's mask keep its settle to the glide's end (#2021; the settle left % of %, modulated % s on %, % s on %; ended %)"
+            .format(left.round(0.0001), lag, lag / 2, during, lag + 0.1, after, gone));
+};
+
 // prepareStretch's arguments (#1784): an out-of-range size or density is
 // clipped (0.001 to grainMaxSeconds, 1 to 200 Hz) and the scan, which no
 // table depends on, is taken as it is; a frame count other than the slot's,
@@ -770,6 +801,7 @@ checkSyncScan.value;
 checkSyncScanEdges.value;
 checkStretchScatter.value;
 checkStretchMoveSettle.value;
+checkStretchSettleKept.value;
 checkPrepareStretchArgs.value;
 checkRegionRestart.value;
 checkRegionHitOneRestart.value;

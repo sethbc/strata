@@ -159,7 +159,8 @@
 
     // A voice stays modulated while it settles: until the glide of the
     // channels its modulation leaves (seconds from now) has brought them to
-    // 0. A later settle never shortens an earlier one
+    // 0. A later settle never shortens an earlier one: every write of the
+    // settle but alloc's goes through here (#2021)
     stretchSettleUntil { arg voice, seconds;
         var settle = areaState[\positions][\stretchSettle];
         settle[voice] = settle[voice].max(this.envNow + seconds);
