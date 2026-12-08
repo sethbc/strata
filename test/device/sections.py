@@ -350,9 +350,11 @@ def rejudge_soak(rig, section="6"):
     evidence = [soak_file]
     if path:
         evidence.append(path)
-    good = consoles.xrun_reads(samples) if isinstance(samples, list) else []  # as the live soak reads them
+    kept = [s for s in samples if isinstance(s, dict) and "error" not in s] if isinstance(samples, list) else []
+    good = consoles.xrun_reads(kept)
     if len(good) >= 2:
-        summary["xruns"] = consoles.attribute_xruns(good, recording_edges(summary))
+        # every sample the live soak kept, as it reads them: its failed in-band reads included (#2032)
+        summary["xruns"] = consoles.attribute_xruns(kept, recording_edges(summary))
         verdict, what = judge.soak(summary)
     else:
         message = "no usable matching %s/soak-samples.json for this soak" % section

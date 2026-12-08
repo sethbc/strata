@@ -852,17 +852,29 @@ class Consoles(unittest.TestCase):
         self.assertEqual(out["strata"], 7)
         self.assertEqual(out["strata_reads"], [[10.0, 2], [20.0, 4], [30.0, 1]])
         self.assertEqual(consoles.attribute_xruns([{"t": 0.0, "xruns": 5}], windows),
-                         {"rig": 0, "strata": 0, "strata_reads": [], "uncounted_first": 5, "reads": 1})
+                         {"rig": 0, "strata": 0, "strata_reads": [], "uncounted_first": 5, "reads": 1, "failed_reads": 0})
 
     def test_only_an_integer_xrun_read_counts_and_the_reads_are_counted(self):
         # #1799: Rig.sample keeps a sample whose in-band read failed with audio_error and no xruns
         failed = [{"t": 10.0 * i, "matron_pid": "1", "audio_error": "rig.audio() timed out"} for i in range(5)]
-        self.assertEqual(consoles.attribute_xruns(failed, []), {"rig": 0, "strata": 0, "strata_reads": [], "reads": 0})
+        self.assertEqual(consoles.attribute_xruns(failed, []), {"rig": 0, "strata": 0, "strata_reads": [], "reads": 0, "failed_reads": 0})
         odd = [{"t": 0.0, "xruns": 0}, {"t": 10.0, "xruns": 2.5}, {"t": 20.0, "xruns": True}, {"t": 30.0, "xruns": "4"},
                {"t": None, "xruns": 3}, {"t": 40.0, "xruns": 3, "error": "lost"}, {"t": 50.0, "xruns": 1}]
         out = consoles.attribute_xruns(odd, [])
         self.assertEqual((out["reads"], out["strata"]), (2, 1))
         self.assertEqual([s["t"] for s in consoles.xrun_reads(odd)], [0.0, 50.0])
+
+    def test_a_failed_in_band_read_after_the_first_counted_read_is_counted_as_failed(self):
+        # #2032: rig.audio() clears the xrun counter, so a read that failed (Rig.sample's audio_error with no
+        # xruns) lost the count since the read before it; one before the first counted read lost nothing counted
+        samples = [{"t": 0.0, "audio_error": "rig.audio() timed out"}, {"t": 10.0, "xruns": 0},
+                   {"t": 20.0, "audio_error": "rig.audio() timed out"},
+                   {"t": 25.0, "xruns": 0, "audio_error": "collectgarbage timed out"},  # its count was read
+                   {"t": 30.0, "error": "ssh timed out"},  # the whole sample failed before rig.audio()
+                   {"t": 40.0, "xruns": 2}, {"t": 50.0, "audio_error": "rig.audio() timed out"}]
+        out = consoles.attribute_xruns(samples, [])
+        self.assertEqual((out["reads"], out["strata"], out["failed_reads"]), (3, 2, 2))
+        self.assertEqual(consoles.attribute_xruns(samples[:2] + samples[3:6], [])["failed_reads"], 0)
 
     def test_the_recorder_s_window_is_the_measured_one_none_by_default(self):
         # xruns/recorder-cost.json and recorder-cost-playing.json: 0 xruns at a
@@ -2390,7 +2402,7 @@ class Judges(unittest.TestCase):
             self.assertEqual(row["verdict"], judge.NOT_YET)
             self.assertNotIn("xruns 0 of Strata", row["what"])
             self.assertIn("soak-samples.json", Path(r.log_path).read_text())
-            self.assertIn("xruns 0 of Strata", judge.soak({"xruns": {"strata": 0, "rig": 0, "reads": 2}})[1])
+            self.assertIn("xruns 0 of Strata", judge.soak({"xruns": {"strata": 0, "rig": 0, "reads": 2, "failed_reads": 0}})[1])
 
     def test_an_older_soak_s_windows_ended_3_s_after_the_recording(self):
         self.assertEqual(sections.recording_edges({"recordings": [[10.0, 28.0]]}), [(10.0, 25.0)])
@@ -2412,7 +2424,7 @@ class Judges(unittest.TestCase):
         self.assertEqual(section17.drop_rises(readings), [("script reload", 302), ("save", 0), ("set load", 21)])
 
     def test_6_1_names_1388_and_says_sclang_never_crashed_when_only_xruns_fail_it(self):
-        verdict, what = judge.soak(dict(self.soak_summary(), xruns={"strata": 12, "rig": 30, "reads": 190},
+        verdict, what = judge.soak(dict(self.soak_summary(), xruns={"strata": 12, "rig": 30, "reads": 190, "failed_reads": 0},
                                         rss_growth_kb={"matron_lua": -4060.5999999999985}))
         self.assertEqual(verdict, "FAILED")
         self.assertIn("#1388", what)
@@ -2425,7 +2437,7 @@ class Judges(unittest.TestCase):
     def soak_summary(self):
         return {"console_coverage": observed_consoles(), "pids": {"sclang": ["1"], "scsynth": ["2"], "matron": ["3"]}, "faults": [],
                 "listens": [{"silent": [False, False], "clicks": [0, 0], "dropouts": [0, 0], "zero_runs": [0, 0]}],
-                "xruns": {"strata": 0, "rig": 4, "reads": 190},
+                "xruns": {"strata": 0, "rig": 4, "reads": 190, "failed_reads": 0},
                 "events": [{"t": t, "load_s": 4.0, "loaded": [16.0, "loaded"], "save_s": 1.3} for t in (320, 960, 1600)],
                 "minutes": 32.0, "rss_growth_kb": {"matron_lua": 10}}
 
@@ -2542,7 +2554,7 @@ class Judges(unittest.TestCase):
                 self.assertNotIn("xruns 0 of Strata", what)
                 self.assertEqual(judge.soak_crash(summary)[0], judge.PASSED)  # #1388's, told there
                 self.assertNotIn("0 xruns of Strata", judge.soak_crash(summary)[1])
-        self.assertEqual(judge.soak(dict(whole, xruns={"strata": 0, "rig": 0, "reads": 2}))[0], judge.PASSED)
+        self.assertEqual(judge.soak(dict(whole, xruns={"strata": 0, "rig": 0, "reads": 2, "failed_reads": 0}))[0], judge.PASSED)
         # a measured xrun of Strata's own still fails, whatever else of the count is unread
         verdict, what = judge.soak(dict(whole, xruns={"strata": 3}))
         self.assertEqual(verdict, judge.FAILED, what)
@@ -2570,6 +2582,49 @@ class Judges(unittest.TestCase):
                 replayed = r.read_json("verdicts.json", {})["6.1"]["verdict"]
                 self.assertEqual(live, judge.NOT_YET if failed else judge.PASSED)
                 self.assertEqual(replayed, live)
+
+    def test_a_soak_whose_in_band_reads_failed_has_its_xruns_unread_live_and_on_its_rejudge(self):
+        # #2032: each failed read lost the count since the read before it (the counter clears on a read), so two
+        # good reads among 180 are no measure of the soak; a measured xrun still fails
+        import hashlib
+        from rig import Rig
+        def soak(failed, xruns_at=None):
+            samples = [{"t": 1000.0, "xruns_before_soak": 3, "matron_pid": "3", "sclang_pid": "1", "scsynth_pid": "2"}]
+            for index in range(1, 181):
+                sample = {"t": 1000.0 + 10 * index, "matron_pid": "3", "sclang_pid": "1", "scsynth_pid": "2"}
+                if index in failed:
+                    sample["audio_error"] = "no `rig: audio` line for rig.audio(): ''"
+                else:
+                    sample["xruns"] = 2 if index == xruns_at else 0
+                samples.append(sample)
+            return samples
+        for name, failed, xruns_at, expected in (
+                ("the probe's: 178 of 180 failed", set(range(2, 180)), None, judge.NOT_YET),
+                ("one failed", {90}, None, judge.NOT_YET),
+                ("the last failed", {180}, None, judge.NOT_YET),
+                ("every read answered", set(), None, judge.PASSED),
+                ("a measured xrun beside failed reads", set(range(2, 100)), 150, judge.FAILED)):
+            samples = soak(failed, xruns_at)
+            good = [s for s in samples if "error" not in s]
+            summary = dict(self.soak_summary(), recordings=[], recordings_kind="start-stop",
+                           xruns=consoles.attribute_xruns(good, []))
+            live, what = judge.soak(summary)
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.assertEqual(live, expected, what)
+                if expected == judge.NOT_YET:
+                    self.assertIn("%d in-band xrun reads failed" % len(failed), what)
+                    self.assertNotIn("xruns 0 of Strata", what)
+                r = Rig("offline.invalid", folder)
+                text = json.dumps(samples)
+                r.write_evidence("6", "soak-samples.json", text)
+                r.save_json("6", "soak", dict(summary, samples_sha256=hashlib.sha256(text.encode()).hexdigest()))
+                sections.rejudge_soak(r)
+                row = r.read_json("verdicts.json", {})["6.1"]
+                self.assertEqual(row["verdict"], live, row["what"])
+        # a summary that does not record its failed reads does not show the reads covered the soak
+        verdict, what = judge.soak(dict(self.soak_summary(), xruns={"strata": 0, "rig": 0, "reads": 190}))
+        self.assertEqual(verdict, judge.NOT_YET, what)
+        self.assertIn("failed in-band xrun reads not recorded", what)
 
     def test_the_soak_after_a_reload_needs_its_half_hour(self):
         # #1798's second part: #1387's soak half judged at any length
@@ -2624,7 +2679,7 @@ class EmptyEvidence(unittest.TestCase):
         judge.each_set({"Pi 4": hollow, "CM3 proxy": whole})
 
     def test_6_1_without_the_processes_pids_is_not_a_pass(self):
-        summary = {"console_coverage": observed_consoles(), "minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0, "rig": 0, "reads": 180},
+        summary = {"console_coverage": observed_consoles(), "minutes": 30, "listens": [{"silent": [False, False]}], "faults": [], "xruns": {"strata": 0, "rig": 0, "reads": 180, "failed_reads": 0},
                    "events": Judges().soak_summary()["events"]}
         self.not_passed(judge.soak(dict(summary, pids={})))
         self.not_passed(judge.soak(dict(summary, pids={"matron": [], "sclang": ["2"], "scsynth": ["3"]})))
@@ -5864,7 +5919,7 @@ class Landing10(unittest.TestCase):
 
     def test_the_soak_after_a_reload_fails_only_on_a_crash_or_a_fault_line(self):
         summary = {"console_coverage": observed_consoles(), "minutes": 30, "pids": {"matron": ["5", "5"], "sclang": ["1", "1"], "scsynth": ["2", "2"]},
-                   "faults": [], "xruns": {"strata": 4, "rig": 0, "reads": 180}}
+                   "faults": [], "xruns": {"strata": 4, "rig": 0, "reads": 180, "failed_reads": 0}}
         verdict, what = judge.soak_crash(summary)
         self.assertEqual(verdict, "PASSED")
         self.assertIn("xruns 4 of Strata's own and 0 charged to the recorder (#1388, not judged here)", what)
