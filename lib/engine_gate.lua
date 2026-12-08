@@ -734,7 +734,8 @@ return function(S)
             print("strata: engine check: buffer " .. slot .. "'s last load never arrived; loading it again")
             S.lib.buffers.reload_lost(slot, path, start, file.load_number)
           else
-            -- (#2090) a later stop, clear or take: a resend after it could
+            -- (#2090) a later stop or clear (under a take bound to the load
+            -- the load is resent, #2041): a resend after it could
             -- undo it (a stop erases the engine's mark of a take bound to
             -- the load, so the bit cannot say that take never arrived).
             -- The load is settled as never having arrived instead
