@@ -4584,7 +4584,7 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
 
     # 7.5's take as save_take observes it (#2033): slot 8 before the press, then the take's own engine reports
     TAKE_SEEN = {"before": {"status": "loaded", "seconds": "16.0"}, "number": 4, "states": ["recording", "ended"],
-                 "answered": 70}
+                 "answered": 70, "answered_after_end": 0}
 
     def test_7_5_judges_only_a_take_it_saw_recorded_never_the_slot_s_earlier_audio(self):
         # #2033: a slot 8 that already held the long file's 16 s satisfied the step's poll with no take recorded
@@ -4599,17 +4599,26 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
         # a clean save of a slot never seen recording: the observation missing or unread is NOT YET
         for take in (None, {}, dict(seen, before=None), dict(seen, number=None), dict(seen, number=0),
                      dict(seen, states=None), dict(seen, answered=None), dict(seen, states=[], answered=0),
-                     dict(seen, states=["armed", "recording"])):
+                     dict(seen, states=["armed", "recording"]), dict(seen, answered_after_end=None),
+                     # round 1: answered reads all before the take could have ended prove nothing (a slow
+                     # REPL can answer only early); armed for the number is a report, not "never recorded"
+                     dict(seen, states=[], answered=3), dict(seen, states=["armed"], answered_after_end=5)):
             with self.subTest(take=take):
                 verdict, what = judge.cm3_save(dict(out, take=take) if take is not None else out)
                 self.assertEqual(verdict, judge.NOT_YET, what)
                 self.assertIn("rerun `step save_take`", what)
-        # sclang answered and the take's number never recorded, or the take was canceled: FAILED
-        for states in ([], ["armed"], ["recording", "canceled"], ["armed", "canceled"]):
-            with self.subTest(states=states):
-                verdict, what = judge.cm3_save(dict(out, take=dict(seen, states=states)))
+        # canceled, or an answered read after the take's expected end with no report for its number: FAILED
+        for take in (dict(seen, states=[], answered_after_end=2), dict(seen, states=["recording", "canceled"]),
+                     dict(seen, states=["armed", "canceled"]), dict(seen, states=["canceled"])):
+            with self.subTest(take=take):
+                verdict, what = judge.cm3_save(dict(out, take=take))
                 self.assertEqual(verdict, judge.FAILED, what)
                 self.assertIn("slot 8 never recorded the take", what)
+        # round 1: the take's own `ended` shows it recorded, whether or not its `recording` was seen
+        for states in (["ended"], ["armed", "ended"]):
+            with self.subTest(states=states):
+                verdict, what = judge.cm3_save(dict(out, take=dict(seen, states=states)))
+                self.assertEqual(verdict, judge.PROXY, what)
         verdict, what = judge.cm3_save(dict(out, take=dict(seen, states=["armed", "recording", "ended"])))
         self.assertEqual(verdict, judge.PROXY, what)
         self.assertIn("loaded with 16.0 s before the press", what)
@@ -4628,7 +4637,9 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
                 self.now += seconds
 
         for reports, states, verdict in ((["0", "-143", "-143", "-151"], ["recording", "ended"], judge.NOT_YET),
-                                         (["0"], [], judge.FAILED)):
+                                         (["0"], [], judge.FAILED),
+                                         # round 1: sclang answered only early, then no reply: not observed
+                                         (["0", "0", "lost"], [], judge.NOT_YET)):
             with self.subTest(states=states), tempfile.TemporaryDirectory() as folder:
                 calls = []
                 console = os.path.join(folder, "matron.txt")
@@ -4651,7 +4662,10 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
 
                 def sc_value(expression, wait):
                     calls.append(("sc_value", expression))
-                    return next(answers, reports[-1])
+                    answer = next(answers, reports[-1])
+                    if answer == "lost":
+                        raise section7.norns.RigError("no reply in time")
+                    return answer
 
                 rig = Mock()
                 rig.status.return_value = {"tier": "standard"}
@@ -4673,6 +4687,8 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
                 self.assertEqual(take["before"], {"status": "loaded", "seconds": "16.0"})
                 self.assertEqual((take["number"], take["states"]), (4, states))
                 self.assertGreater(take["answered"], 0)
+                # reads answered after the take's expected end, only when it never ended before them
+                self.assertEqual(take["answered_after_end"] > 0, not states and reports[-1] == "0")
                 press = calls.index(("report", "rig.press(3); rig.status()"))
                 before = [c for c in calls[:press] if c[0] == "lua_value"]
                 self.assertTrue(any("buffers.status(8)" in c[1] for c in before), before)
