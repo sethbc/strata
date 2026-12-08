@@ -3938,11 +3938,34 @@ test("every statement of a full run's minutes is the workflow's sum, rounded (#1
   end
 end)
 
-test("the runner's notes name only helpers the runner defines as where its check defs are added (#1860)", function()
+-- #2038: the helper the runner's notes name where they say its check defs
+-- are added, whatever the wording: each item of the "Its own SynthDefs"
+-- list that begins "added", its first `name`, as { names, undefined }
+-- (undefined: the names the runner does not define as name = { ... })
+local function check_defs_helpers(notes, runner)
+  local names, undefined = {}, {}
+  local list = notes:match("\nIts own SynthDefs[^\n]*\n(.-)\n\n") or ""
+  for item in list:gmatch("%- ([^\n]*)") do
+    local name = item:match("^added[^`:]*`([%a_][%w_]*)`")
+    if name then names[#names + 1] = name end
+  end
+  for _, name in ipairs(names) do
+    if not runner:find("%f[%w_]" .. name .. "%s*=%s*{") then undefined[#undefined + 1] = name end
+  end
+  return names, undefined
+end
+
+test("the runner's notes name only helpers the runner defines as where its check defs are added (#1860, #2038)", function()
   local notes = read_repo_file("docs/notes/test-harness/engine-check-runner.md")
   local runner = read_repo_file("test/engine_check.scd")
-  for name in notes:gmatch("added by `([%a][%w_]*)`") do
-    assert_true(runner:find("%f[%w_]" .. name .. "%f[^%w_]") ~= nil, "the runner defines " .. name .. ", which the notes say adds defs")
+  local names, undefined = check_defs_helpers(notes, runner)
+  assert_true(#names > 0, "the notes say where the check defs are added (a pattern that matches nothing passes nothing)")
+  assert_equal(table.concat(undefined, ", "), "", "the runner defines each helper the notes say adds the defs")
+  -- a retired helper named again, in the notes' wording or #1860's, fails
+  for _, planted in ipairs({ (notes:gsub("added with them in `runChecks`", "added with them in `addAudioCheckDefs`")),
+      (notes:gsub("added with them in `runChecks`", "added by `addAudioCheckDefs`")) }) do
+    local _, found = check_defs_helpers(planted, runner)
+    assert_equal(table.concat(found, ", "), "addAudioCheckDefs", "a helper the runner does not define is found")
   end
   assert_true(notes:find("`\\strataCheckChannelPeaks`", 1, true) ~= nil, "the notes still list the check defs")
 end)
