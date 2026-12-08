@@ -15,26 +15,45 @@ local finish_startup = h.finish_startup
 
 -- Every include(...) call in the script's Lua files: problems found (a call
 -- outside strata.lua, a path not under lib/ or not a string literal, a path
--- included twice) and the paths included
+-- included twice) and the paths included. #2093: every mention of the
+-- global include is read: a call without parentheses (include "lib/x", a
+-- long string or a table) is a call written the wrong way, and include
+-- used as a value (local inc = include, pcall(include, p)) is refused; a
+-- field, a definition and a table key named include are not the global
 local function include_problems(sources)
   local problems, included, seen = {}, {}, {}
   for _, source in ipairs(sources) do
     local sanitized = sync_check.sanitize_lua(source.text)
     assert_equal(#sanitized, #source.text, source.path .. " keeps its length when sanitized")
-    for start in sanitized:gmatch("()%f[%w_]include%s*%(") do
-      local before = sanitized:sub(1, start - 1)
-      if not before:match("function%s+$") and not before:match("[%.:]%s*$") then
+    for start, finish in sanitized:gmatch("()%f[%w_]include()%f[^%w_]") do
+      local before, after = sanitized:sub(1, start - 1), sanitized:sub(finish, finish + 40)
+      local field = before:match("[%.:]%s*$") and not before:match("%.%.%s*$")
+      local key = before:match("[{,;]%s*$") and after:match("^%s*=") and not after:match("^%s*==")
+      if not before:match("function%s+$") and not field and not key then
         local where = source.path .. ":" .. select(2, before:gsub("\n", "")) + 1
-        local path = source.text:match('^include%s*%(%s*"([^"]*)"%s*%)', start)
-        if source.path ~= "strata.lua" then table.insert(problems, where .. " includes outside strata.lua") end
-        if not path then
-          table.insert(problems, where .. " includes a path that is not a string literal")
-        elseif not path:match("^lib/") then
-          table.insert(problems, where .. " includes " .. path .. ", not a lib/ path")
-        elseif seen[path] then
-          table.insert(problems, where .. " includes " .. path .. " again")
+        local bare = after:match("^%s*[\"'{]") ~= nil
+        if not bare and not after:match("^%s*%(") then
+          table.insert(problems, where .. ' uses include other than as a call: write include("lib/<path>") in strata.lua')
+        else
+          local path
+          if bare then
+            path = source.text:match('^include%s*"([^"]*)"', start) or source.text:match("^include%s*'([^']*)'", start)
+              or select(2, source.text:match("^include%s*%[(=*)%[(.-)%]%1%]", start))
+          else
+            path = source.text:match('^include%s*%(%s*"([^"]*)"%s*%)', start)
+          end
+          if source.path ~= "strata.lua" then table.insert(problems, where .. " includes outside strata.lua") end
+          if not path then
+            table.insert(problems, where .. " includes a path that is not a string literal")
+          elseif bare then
+            table.insert(problems, where .. " includes " .. path .. ' without parentheses: write include("' .. path .. '")')
+          elseif not path:match("^lib/") then
+            table.insert(problems, where .. " includes " .. path .. ", not a lib/ path")
+          elseif seen[path] then
+            table.insert(problems, where .. " includes " .. path .. " again")
+          end
+          if path then seen[path] = true; table.insert(included, path) end
         end
-        if path then seen[path] = true; table.insert(included, path) end
       end
     end
   end
@@ -54,6 +73,22 @@ test("only strata.lua includes, once per module, by lib/ paths", function()
   assert_equal(table.concat(problems, "; "), "strata.lua:4 includes strata/lib/b, not a lib/ path; "
     .. "strata.lua:5 includes lib/a again; strata.lua:6 includes a path that is not a string literal; "
     .. "lib/a.lua:1 includes outside strata.lua", "each bad include is reported, comments and strings are not")
+  -- #2093: a call without parentheses (a string, a long string, a table)
+  -- and include used as a value are found too; a field, a definition and a
+  -- table key named include are not
+  problems = include_problems({
+    { path = "strata.lua", text = 'include("lib/a")\ninclude "lib/d"\ninclude \'lib/e\'\ninclude [[lib/f]]\n'
+      .. 'include { "lib/g" }\nlocal inc = include\nlocal t = { include = 1 }; t.include = 2; x:include("y")' },
+    { path = "lib/b.lua", text = 'local m = include "lib/c"\npcall(include, "lib/h")' },
+  })
+  assert_equal(table.concat(problems, "; "), "strata.lua:2 includes lib/d without parentheses: write include(\"lib/d\"); "
+    .. "strata.lua:3 includes lib/e without parentheses: write include(\"lib/e\"); "
+    .. "strata.lua:4 includes lib/f without parentheses: write include(\"lib/f\"); "
+    .. "strata.lua:5 includes a path that is not a string literal; "
+    .. "strata.lua:6 uses include other than as a call: write include(\"lib/<path>\") in strata.lua; "
+    .. "lib/b.lua:1 includes outside strata.lua; lib/b.lua:1 includes lib/c without parentheses: write include(\"lib/c\"); "
+    .. "lib/b.lua:2 uses include other than as a call: write include(\"lib/<path>\") in strata.lua",
+    "a call without parentheses and include as a value are reported, a field, a key and a method are not")
 end)
 
 -- #2073: AGENTS.md's source-test rule: a source is tested positively
