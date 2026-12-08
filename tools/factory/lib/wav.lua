@@ -103,11 +103,19 @@ function wav.info(path)
   }
 end
 
+-- Whether value is a frame number or count: a whole number, 0 or more, finite
+-- (a fraction would read a sample's bytes across two samples, #2084)
+local function whole_frames(value)
+  return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
+end
+
 -- `count` frames from frame `first_frame` on (0-based), each a list of its
 -- channels' samples over full scale (-1 to under 1); fewer where the file
--- ends first. nil and why for a file wav.info refuses or a negative first frame
+-- ends first. nil and why for a file wav.info refuses, or a first frame or
+-- count that is not a whole number of 0 or more (negative, a fraction, not
+-- finite)
 function wav.samples(path, first_frame, count)
-  if type(first_frame) ~= "number" or first_frame < 0 or type(count) ~= "number" or count < 0 then
+  if not whole_frames(first_frame) or not whole_frames(count) then
     return nil, "not a frame range: " .. tostring(first_frame) .. ", " .. tostring(count)
   end
   local pcm, reason = open_pcm(path)
