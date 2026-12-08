@@ -1156,6 +1156,26 @@ test("a lost clear over a settled take, then a refused load, settles on the take
   assert_equal(buffer.name, "take 2")
 end)
 
+-- Until the report tells the take from the cleared slot, buffers.data keeps
+-- what the take's settled state saves, its scratch file, as for a file
+test("a lost clear over a settled take, then a refused load, keeps the take's file in buffers.data meanwhile (#2096)", function()
+  local subdir = "lost-clear-take-saved-" .. math.random(1, 1e9)
+  local context = load_strata({ data_subdir = subdir, paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  settled_slot(context, "take")
+  local take_path = buffer.path
+  assert_true(take_path ~= nil, "the take has its scratch file")
+  context.lose_engine_call("clearBuffer")
+  clear_buffer(2); context.clock.run_for(0.1)
+  load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.3)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))
+  assert_equal(S.lib.buffers.status(2), "unsettled", "before the engine's report")
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), take_path, "the take's file, not \"\"")
+end)
+
 -- #2064: when the arrived load was refused too (under the engine's lower
 -- number, before the check), both orders leave the engine with what it
 -- held before the two loads, which the slot shows again: good.wav, or an

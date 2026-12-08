@@ -830,12 +830,16 @@ return function(S)
   -- (#2064, #2096) The slot that says it is not known: every candidate
   -- state, and what buffers.data keeps meanwhile, the state `kept` (the
   -- one the refused file replaced), or, when that is a clear's empty slot,
-  -- the file before the clear
+  -- what the settled state before the clear saves: its file, or a take's
+  -- scratch file once the engine reported the take (take_seconds)
   local function undecided_state(buffer, states, kept)
     if kept.path == nil and kept.missing_path == nil and buffer.unsure_clear then
       for index = #buffer.unsure, 1, -1 do
         local state = buffer.unsure[index]
-        if state.path ~= nil and state.take_number == nil and not state.after_cancel then kept = state; break end
+        if state.path ~= nil and not state.after_cancel and (state.take_number == nil or state.take_seconds ~= nil) then
+          kept = state
+          break
+        end
       end
     end
     local state = empty_buffer_state("unverified")
