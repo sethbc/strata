@@ -142,13 +142,15 @@ var checkFirstDry = {
 // difference from the baseline: without dryFading it would replay it at
 // the next start) and whose sound has ended (no voice or grain synth of it
 // running or releasing) restarts at dry 0 from the first sample: the dry
-// bus reads nothing while the tap carries the voice; a dry edit after that restart
-// still follows the 50 ms reference. A voice restarted inside its release
+// bus reads nothing while the tap carries the voice; a dry edit four blocks
+// after that restart (server time) follows the 50 ms reference from the
+// restart's level. A voice restarted inside its release
 // tail keeps the fade: its dry bus follows the 50 ms reference from 1 to
 // 0. Uses checkFirstDry's defs (a DC signal on the synth path, the probe
 // comparing the dry bus with the tap times the lagged target)
 var checkRestartDry = {
     var fresh = h.startEngine, dryBus = Bus.audio(server, 2), tapBus = Bus.audio(server, 2), peaks = Bus.control(server, 2);
+    var firstPeaks = Bus.control(server, 2);
     var releasing = { arg v; [fresh.voiceKey(v), fresh.grainKey(v)].any({ arg key; fresh.releasingSynths[v][key].notNil }) };
     var route = { arg v; fresh.synths[fresh.voiceMixKey(v)].set(\out, dryBus.index, \tapOut, tapBus.index) };
     var unroute = { arg v;
@@ -181,28 +183,42 @@ var checkRestartDry = {
         h.commandTo(fresh, \voiceOff, v);
         ended = h.waitFor({ fresh.voiceRunning(v).not and: { releasing.(v).not } }, 15);
         h.awaitSync; 0.2.wait;
-        // the restart as start_voice sends it, with the signal and a probe
-        // whose reference is 0 from its first sample, in one bundle
-        server.makeBundle(nil, {
-            h.commandTo(fresh, \setGrainParam, v, \dry, 0);
-            h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
-            signal = Synth.before(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartSignal, [\out, fresh.voicePathBus(v, 0).index]);
-            probe = Synth.after(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartProbe,
-                [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, peaks.index, \target, 0]);
-        });
-        0.08.wait;
-        values = h.readBus(peaks);
+        // the restart as start_voice sends it, with the signal and two
+        // probes whose reference is 0 from their first sample, in one bundle
+        // timestamped ahead seconds on; then, editBlocks control blocks
+        // later in server time, a dry edit to 1 (a modulated dry level moves
+        // every 21 ms or so), with the first probe freed and the second's
+        // target and peak set: the first holds the restart's first blocks,
+        // the second the edit's fade. Both bundles carry server timestamps,
+        // so nothing depends on when sclang wakes. Without dryFading in the
+        // lag's time the stale difference decays over 50 ms from the
+        // restart, so an edit inside that fades from it, not from 0
+        // (#2025's review)
+        {
+            var block = server.options.blockSize / server.sampleRate, ahead = 0.3, editBlocks = 4, first;
+            server.makeBundle(ahead, {
+                h.commandTo(fresh, \setGrainParam, v, \dry, 0);
+                h.commandTo(fresh, \voiceOn, v, 220, 0.5, 0, 0.1, 20, 1);
+                signal = Synth.before(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartSignal, [\out, fresh.voicePathBus(v, 0).index]);
+                first = Synth.after(fresh.synths[fresh.voiceMixKey(v)], \strataCheckDryStartProbe,
+                    [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, firstPeaks.index, \target, 0]);
+                probe = Synth.after(first, \strataCheckDryStartProbe,
+                    [\dryBus, dryBus.index, \tapBus, tapBus.index, \out, peaks.index, \target, 0]);
+            });
+            server.makeBundle(ahead + (editBlocks * block), {
+                first.free;
+                probe.set(\target, 1, \t_reset, 1);
+                h.commandTo(fresh, \setGrainParam, v, \dry, 1);
+            });
+            (ahead + 0.3).wait;
+        }.value;
+        values = h.readBus(firstPeaks);
+        edited = h.readBus(peaks);
         check.(sounding and: { ended } and: { values[0] < 1e-6 } and: { values[1] > 0.4 },
             "mix: a voice given a dry edit while it sounded, then restarted at dry 0 after its sound ended, writes nothing to the dry bus from the first sample (#1835, #2025; sounding at the edit %, sound ended %, max error %, tap peak %)".format(
                 sounding, ended, *values));
-        server.makeBundle(nil, {
-            probe.set(\target, 1, \t_reset, 1);
-            h.commandTo(fresh, \setGrainParam, v, \dry, 1);
-        });
-        0.08.wait;
-        edited = h.readBus(peaks);
         check.((edited[0] < 1e-6) and: { edited[1] > 0.4 },
-            "mix: a dry edit after that restart follows the 50 ms reference (#1835; max error %, tap peak %)".format(*edited));
+            "mix: a dry edit four blocks after that restart follows the 50 ms reference from the restart's level (#1835, #2025; max error %, tap peak %)".format(*edited));
         probe.free; signal.free;
         h.commandTo(fresh, \voiceOff, v);
         unroute.(v); h.awaitSync;
@@ -228,7 +244,7 @@ var checkRestartDry = {
         unroute.(v); h.awaitSync;
     }.value;
     h.freeEngine(fresh); h.teardownSync("free restart-dry test engine");
-    dryBus.free; tapBus.free; peaks.free;
+    dryBus.free; tapBus.free; peaks.free; firstPeaks.free;
 };
 
 // What 3.2's startGrainSynth gave a grain synth of this source, for the
