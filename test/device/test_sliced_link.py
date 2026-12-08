@@ -633,6 +633,8 @@ class SlicedLink(unittest.TestCase):
         # #2031 follow-up: a final.json whose entry runs.json lacks cannot be dated or identified, so it cannot be
         # shown older than the Pi 4 capture: 12.2 reads NOT YET naming it, live and on a rejudge
         import json
+        import os
+        import time
         import rejudge
         import rig as rigmod
         import sliced_link as s
@@ -649,6 +651,8 @@ class SlicedLink(unittest.TestCase):
                 orphan = new_evidence(Path(td, "12/sliced-link", "b" * 32, "final.json"))
                 orphan.parent.mkdir()
                 orphan.write_text(body, encoding="utf-8")
+                written = time.mktime(time.strptime("2026-12-06 08:00", "%Y-%m-%d %H:%M"))  # after the PASSED's run
+                os.utime(orphan, (written, written))
                 with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
                         ("PASSED", "observed", []) if data.get("model") == pi4 else ("NOT YET", "no capture", []))):
                     s.judgment(rig, str(orphan))
@@ -659,6 +663,80 @@ class SlicedLink(unittest.TestCase):
                         self.assertEqual(entry["verdict"], "NOT YET", entry["what"])
                         self.assertIn("12/sliced-link/%s/final.json" % ("b" * 32), entry["what"])
                         self.assertIn("no entry in runs.json", entry["what"])
+                        # round 2: a remedy that clears it, and nothing saying the chosen capture is the older one
+                        self.assertIn("restore its entry in runs.json", entry["what"])
+                        self.assertIn("move it out of 12/sliced-link/", entry["what"])
+                        self.assertNotIn("an older capture", entry["what"])
+
+    def test_an_unrecorded_final_blocks_12_2_only_while_it_is_not_shown_older(self):
+        # #2031, round 2: an unrecorded final.json is dated by its own `date` and its file's time, each as a run's
+        # date is written; it lets the chosen capture stand only when every date it has is before that capture's
+        # run (the same minute is not before). One newer, or with no date at all, blocks with a remedy that works
+        import json
+        import os
+        import time
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4 = "Raspberry Pi 4 Model B Rev 1.5"
+        chosen_date = "2026-12-09 08:00"
+
+        def stamp(text):
+            return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M"))
+        orphan_row = dict(commit="old", capture="b" * 32, mode="sliced")
+        cases = (
+            # (case, body, file time, PASSED stands)
+            ("the reviewer's: older by both", json.dumps(dict(orphan_row, date="2026-11-01 08:00")),
+             "2026-11-01 08:00", True),
+            ("older by its date, written after", json.dumps(dict(orphan_row, date="2026-11-01 08:00")),
+             "2026-12-10 09:00", False),
+            ("newer by its date", json.dumps(dict(orphan_row, date="2026-12-10 09:00")), "2026-11-01 08:00", False),
+            ("the same minute", json.dumps(dict(orphan_row, date=chosen_date)), chosen_date, False),
+            ("no date of its own, written before", '{"commit": "ol', "2026-11-01 08:00", True),
+            ("no date of its own, written after", "", "2026-12-10 09:00", False),
+            ("a malformed date, written before", json.dumps(dict(orphan_row, date="yesterday")), "2026-11-01 08:00",
+             True),
+            ("nothing dates it", "", None, False),
+        )
+        for case, body, written, stands in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                rig = rigmod.Rig("offline.invalid", td)
+                orphan = new_evidence(Path(td, "12/sliced-link", "b" * 32, "final.json"))
+                orphan.parent.mkdir(parents=True)
+                orphan.write_text(body, encoding="utf-8")
+                if written:
+                    os.utime(orphan, (stamp(written), stamp(written)))
+                new = dict(capture="c" * 32, model=pi4, hardware="h" * 64, date=chosen_date, commit="ccccccc")
+                path = rig.save_json("12/sliced-link/" + "c" * 32, "final", new, run=new)
+                real = s.file_time
+
+                def file_time(name):
+                    if written is None and Path(name) == orphan:
+                        return None  # its time unreadable
+                    return real(name)
+                with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                        ("PASSED", "observed", []) if data.get("model") == pi4 else ("NOT YET", "no capture", []))), \
+                        patch.object(s, "file_time", side_effect=file_time):
+                    s.judgment(rig, str(path))
+                    for replay in (False, True):
+                        if replay:
+                            rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                        entry = rig.read_json("verdicts.json", {})["12.2"]
+                        self.assertIn("12/sliced-link/%s/final.json" % ("b" * 32), entry["what"])
+                        if stands:
+                            self.assertEqual(entry["verdict"], "PASSED", entry["what"])
+                            self.assertIn("older than the chosen capture", entry["what"])
+                            # judged from the chosen capture alone: its run's commit and date, not the file's
+                            self.assertEqual((entry["evidence"], entry["commit"], entry["dated_by"]),
+                                             ("12/sliced-link/%s/final.json" % ("c" * 32), "ccccccc", "run"))
+                        else:
+                            self.assertEqual(entry["verdict"], "NOT YET", entry["what"])
+                            self.assertIn("restore its entry in runs.json", entry["what"])
+                            self.assertIn("move it out of 12/sliced-link/", entry["what"])
+                            self.assertIn("rig.sh rejudge 12.2", entry["what"])
+                            self.assertNotIn("an older capture", entry["what"])
 
     def test_unreadable_finals_cannot_override_an_independently_measured_capture(self):
         from unittest.mock import patch
