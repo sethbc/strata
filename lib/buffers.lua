@@ -92,7 +92,7 @@ return function(S)
       settled_empty = false, seconds = 0, path = nil, confirm_since = nil, missing_path = nil,
       loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
-      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, loads_boundary = 0}
+      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, loads_boundary = 0}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -761,14 +761,17 @@ return function(S)
   -- kept (unsure, unresolved_before_change). A load no longer tracked adds
   -- {unknown = true}: its state could be any. More states only leave the
   -- slot undecided more often; a missing one could settle it wrongly
+  local function add_state(states, state)
+    for _, candidate in ipairs(state.undecided and state.undecided.states or {state}) do states[#states + 1] = candidate end
+  end
   local function unresolved_states(buffer, lost)
     local states = {}
-    for _, state in ipairs(buffer.unsure or {}) do states[#states + 1] = state end
+    for _, state in ipairs(buffer.unsure or {}) do add_state(states, state) end
     local expected = math.max(buffer.loads_resolved, buffer.loads_boundary) + 1
     for _, load in ipairs(buffer.pending_loads) do
       if load.number >= expected and load.number <= lost then
         if load.number ~= expected then break end
-        states[#states + 1] = load.previous
+        add_state(states, load.previous)
         expected = expected + 1
       end
     end
@@ -779,13 +782,33 @@ return function(S)
   -- (#2064) A clear or recording empties the slot's tracked loads: the
   -- states the engine could still hold until a load after it is reported
   -- (the change itself could be lost), its own state before it included,
-  -- are kept in `unsure`, at most BUFFER_SETTLE.tracked_loads + 2 of them
-  function M.unresolved_before_change(slot)
+  -- are kept in `unsure`, at most BUFFER_SETTLE.tracked_loads + 2 of them.
+  -- (#2096) unsure_clear: a clear is among those changes. A recording's
+  -- arrival shows in its reports and the gate settles a lost one; a clear
+  -- the gate sends again only while it is the slot's latest change
+  function M.unresolved_before_change(slot, clear)
     local buffer = S.buffers[slot]
     local states = unresolved_states(buffer, buffer.loads_sent)
-    states[#states + 1] = M.shown_state(slot)
+    add_state(states, M.shown_state(slot))
     if #states > BUFFER_SETTLE.tracked_loads + 2 then states = {{unknown = true}} end
+    buffer.unsure_clear = clear == true or (buffer.unsure ~= nil and buffer.unsure_clear)
     buffer.unsure, buffer.loads_boundary = states, buffer.loads_sent
+  end
+
+  -- (#2064, #2096) The slot that says it is not known: every candidate
+  -- state, and what buffers.data keeps meanwhile, the state `kept` (the
+  -- one the refused file replaced), or, when that is a clear's empty slot,
+  -- the file before the clear
+  local function undecided_state(buffer, states, kept)
+    if kept.path == nil and kept.missing_path == nil and buffer.unsure_clear then
+      for index = #buffer.unsure, 1, -1 do
+        local state = buffer.unsure[index]
+        if state.path ~= nil and state.take_number == nil and not state.after_cancel then kept = state; break end
+      end
+    end
+    local state = empty_buffer_state("unverified")
+    state.undecided = {states = states, saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0}}
+    return state
   end
 
   -- A file's sample rate and length in seconds (audio.file_info), or nil, nil
@@ -912,15 +935,25 @@ return function(S)
           kept = rollback and rollback.previous or {}
           if kept.confirm_since ~= nil or kept.checking_load ~= nil or kept.after_cancel then kept = {} end
         end
-        previous = empty_buffer_state("unverified")
-        previous.undecided = {states = states,
-          saved = {path = kept.path or kept.missing_path or "", start = kept.start or 0}}
+        previous = undecided_state(buffer, states, kept)
       end
       table.remove(buffer.pending_loads)
       rejected_load_span(rollback, buffer.loads_sent, latest.number, false)
       latest = nil
     else
       previous = buffer_state_before_load(slot)
+      -- (#2096) The first load after a clear not known to have arrived: the
+      -- engine may still hold what the clear replaced (the gate sends a
+      -- clear again only while it is the slot's latest change), so a
+      -- refusal, or the gate's resend refused, gives back a slot that
+      -- weighs both, as #2064's does
+      if buffer.unsure_clear and buffer.loads_sent == buffer.loads_boundary and not previous.loaded
+        and previous.path == nil and previous.missing_path == nil and previous.take_number == nil
+        and not previous.after_cancel and previous.undecided == nil then
+        local states = unresolved_states(buffer, buffer.loads_sent)
+        states[#states + 1] = previous
+        previous = undecided_state(buffer, states, previous)
+      end
     end
     if rollback and latest and latest.number == buffer.loads_sent and latest.zero and previous.loaded
       and previous.path == latest.path and previous.confirm_since == nil and buffer.load_reported_audio then
@@ -1019,7 +1052,7 @@ return function(S)
   function clear_buffer(slot)
     slot = slot_index(slot)
     if not slot then return end
-    M.unresolved_before_change(slot)  -- #2064 (before anything here changes the slot)
+    M.unresolved_before_change(slot, true)  -- #2064, #2096 (before anything here changes the slot)
     S.lib.record.end_take(slot)
     cancel_start_reload(slot)
     engine.clearBuffer(slot - 1)
@@ -1528,7 +1561,7 @@ return function(S)
     if newest and newest.number == buffer.loads_sent then newest.reported = true end
     buffer.loads_resolved = buffer.loads_sent
     -- (#2064) a load after the last clear or recording reported: what it kept is past
-    if buffer.loads_sent > buffer.loads_boundary then buffer.unsure = nil end
+    if buffer.loads_sent > buffer.loads_boundary then buffer.unsure, buffer.unsure_clear = nil, false end  -- (#2096: a load's entry keeps a clear's)
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds
