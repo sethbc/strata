@@ -78,13 +78,15 @@ return function(S)
   end
 
   -- Write io.data holding these values: true, or false after one console
-  -- line. Blocked, nothing is written: true, after one line a session
+  -- line. Blocked, or before the start step read io.data (#2011: init
+  -- stopped earlier), nothing is written: true, after one line a session
   local function write(with_values)
-    if blocked then
+    if blocked or not started then
       if not refused_told then
         refused_told = true
-        print("strata: " .. RIG.file .. " not saved: it could not be read or moved aside at the start, so the rig "
-          .. "settings hold for this session only")
+        print("strata: " .. RIG.file .. " not saved: "
+          .. (started and "it could not be read or moved aside at the start" or "it was not read at the start")
+          .. ", so the rig settings hold for this session only")
       end
       return true
     end
@@ -103,8 +105,9 @@ return function(S)
   -- worked does the value change and its listeners hear it (value,
   -- previous), each contained; true. The same value again still goes through
   -- the write (data_files.write leaves identical bytes on disk alone) and tells nobody.
-  -- While io.data could be neither used nor set aside the write is refused
-  -- (one line a session) and the value holds for this session only
+  -- While io.data could be neither used nor set aside, or before the start
+  -- step read it (#2011), the write is refused (one line a session) and the
+  -- value holds for this session only
   function M.set(key, value)
     if not valid(key, value) then return false end
     local next_values = copy(values)
