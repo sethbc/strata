@@ -472,6 +472,36 @@ end
 -- with none (text, file). r.set's own reader, so the two never drift (#1904)
 local range_of = recipe.range_of
 
+-- The high tier's range of every param that has one, the widest any tier
+-- takes (#2131): {[id] = {low, high}}, read once through the same reader in
+-- a high-tier session of its own (opened while no other session is), or
+-- nil and why. What an exempt line or entry is held to
+local high_ranges
+local function high_tier_ranges()
+  if high_ranges then return high_ranges end
+  local ranges = {}
+  local ok, failure = in_session("high", function()
+    for index = 1, #params.params do
+      local param = params.params[index]
+      local low, high
+      if param.id then low, high = range_of(param) end
+      if low then ranges[param.id] = {low, high} end
+    end
+    return true
+  end)
+  if not ok then return nil, "the high tier's ranges could not be read: " .. tostring(failure[1]) end
+  high_ranges = ranges
+  return ranges
+end
+
+-- The range a value of id is held to in the rules and its name: an exempt
+-- id's the high tier's (wide, high_tier_ranges'), else the standard tier's
+-- (low, high, this session's)
+local function rule_range(id, low, high, wide)
+  if exempt(id) and wide and wide[id] then return wide[id][1], wide[id][2], "the high tier's range" end
+  return low, high, "the standard tier's range"
+end
+
 -- What norns would change in a value of an option or binary param, as the
 -- rest of a problem's text, or nil: Option:set floors a fraction, and
 -- Binary:set makes any value above 0 a 1 (#2083). The set.params lines and
@@ -485,7 +515,7 @@ local function discrete_fault(param, value)
   return nil
 end
 
-local function check_params(S, set_dir, problem)
+local function check_params(S, set_dir, problem, wide)
   local text = read_bytes(set_dir .. files(S).params)
   if not text then
     problem(files(S).params .. " cannot be read")
@@ -500,17 +530,19 @@ local function check_params(S, set_dir, problem)
     local param = params.lookup[id] and params:lookup_param(id)
     local low, high
     if param then low, high = range_of(param) end
-    -- an exempt line (RULES.standard_exempt) skips the range alone, every
-    -- other rule still holds for it (#2125)
+    -- an exempt line (RULES.standard_exempt) is held to the high tier's
+    -- range in place of the standard tier's (#2131), every other rule the
+    -- same (#2125)
     if low then
+      local in_low, in_high, range_name = rule_range(id, low, high, wide)
       local raw = lines[id]
       local value = tonumber(raw) or (raw == "inf" and math.huge) or (raw == "-inf" and -math.huge) or nil
       if value == nil then
         -- the loader skips it (#1905): no number, not a number out of range
         problem("the line " .. id .. " = " .. tostring(raw) .. " holds no number")
-      elseif (value < low or value > high) and not exempt(id) then
-        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside the standard tier's range ("
-          .. low .. " to " .. high .. ")")
+      elseif value < in_low or value > in_high then
+        problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is outside " .. range_name .. " ("
+          .. in_low .. " to " .. in_high .. ")")
       elseif param.t == params.tNUMBER and value % 1 ~= 0 then
         -- the loader rounds it: the set would play another value (#1906)
         problem("the line " .. id .. " = " .. tostring(lines[id]) .. " is not a whole number (a number param:"
@@ -526,11 +558,11 @@ end
 -- Each populated scene's values inside the standard tier's ranges (#1362:
 -- set.params is only the first scene's state): every number entry the
 -- script lists for the scene (S.lib.scenes.scene_entries) whose param has
--- a range, but those RULES.standard_exempt names, and an option's or a
--- binary's entry a value norns would not change (discrete_fault, #2091),
--- an exempt entry's too (the exemption lifts the range alone, #2125); a
--- problem each
-local function check_scene_ranges(S, scenes, problem)
+-- a range, but those RULES.standard_exempt names, held to the high tier's
+-- range instead (wide, #2131), and an option's or a binary's entry a value
+-- norns would not change (discrete_fault, #2091), an exempt entry's too
+-- (#2125); a problem each
+local function check_scene_ranges(S, scenes, problem, wide)
   for slot = 1, S.constants.NUM_SCENES do
     local scene = scenes[slot]
     if type(scene) == "table" and scene.populated and type(scene.data) == "table" then
@@ -539,9 +571,11 @@ local function check_scene_ranges(S, scenes, problem)
         local param = type(entry.id) == "string" and params.lookup[entry.id] and params:lookup_param(entry.id)
         local low, high
         if param and type(entry.value) == "number" then low, high = range_of(param) end
-        if low and (entry.value < low or entry.value > high) and not exempt(entry.id) then
-          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside the standard"
-            .. " tier's range (" .. low .. " to " .. high .. ")")
+        local in_low, in_high, range_name
+        if low then in_low, in_high, range_name = rule_range(entry.id, low, high, wide) end
+        if low and (entry.value < in_low or entry.value > in_high) then
+          problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " is outside "
+            .. range_name .. " (" .. in_low .. " to " .. in_high .. ")")
         elseif low and discrete_fault(param, entry.value) then
           problem("scene " .. slot .. "'s " .. entry.id .. " = " .. exact_text(entry.value) .. " "
             .. discrete_fault(param, entry.value))
@@ -695,13 +729,16 @@ function verify.rules(dir, key, index)
   local problems = {}
   local function problem(text) problems[#problems + 1] = key .. ": " .. text end
   local set_dir = dir .. key .. "/"
+  -- read before the rules' session: one session at a time
+  local wide, wide_why = high_tier_ranges()
+  if wide_why then problem(wide_why) end
   local ok, failure = in_session("standard", function(s)
     local S = s.S
     local _, index_why = read_index(s, dir)  -- the real file, as the loader reads it (#1357)
     if index_why then problem(index_why) end
     local scenes = check_scenes(S, set_dir, problem)
-    local lines = check_params(S, set_dir, problem)
-    check_scene_ranges(S, scenes, problem)
+    local lines = check_params(S, set_dir, problem, wide)
+    check_scene_ranges(S, scenes, problem, wide)
     check_sounding(S, scenes, lines, problem)
     local audio = check_audio(S, set_dir, problem)
     -- the sequencer's line as the loader takes it (a number: "1.0" turns it on too, #1362)
