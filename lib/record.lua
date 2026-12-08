@@ -40,6 +40,9 @@ return function(S)
   -- (recover_retained_take) and the acceptance of its final length
   -- (accepts_finishing_length)
   local settled_takes = {}
+  -- per slot: the replace take whose cancel left kept_state, while it does
+  -- (#2090: the gate's verdict on the load it was sent right after reaches it)
+  local canceled_takes = {}
   -- per slot: the clock's tempo at the start of its newest recording made
   -- with record_sync on (3.7: the take's tempo once it ends), else nil
   local synced_tempos = {}
@@ -81,6 +84,7 @@ return function(S)
     -- "buffer slots" invariant, #903, #1886)
     local needs_duration = take and (take.awaiting_length or S.buffers[slot].seconds == 0)
     settled_takes[slot] = (keep_settled and take and (not take.ended or needs_duration)) and take or nil
+    canceled_takes[slot] = nil
   end
 
   -- Run the slot's clock in `role`: the one it held ends first; `seconds`
@@ -104,7 +108,7 @@ return function(S)
       local entry = slot_clocks[slot]
       if entry then S.lib.clocks.cancel(entry.handle) end
       set_slot_clock(slot, nil)
-      settled_takes[slot] = nil
+      settled_takes[slot], canceled_takes[slot] = nil, nil
     end
   end
 
@@ -285,6 +289,7 @@ return function(S)
       buffer.take_number = nil
       buffer.settled_empty = false
       buffer.kept_state = take.previous
+      canceled_takes[slot] = take
       -- 0 s until that report: no mark of the replaced audio stays (#976;
       -- the kept state's audio marks it again)
       S.lib.waveforms.changed(slot)
@@ -496,13 +501,13 @@ return function(S)
       local newest_load = buffer.pending_loads[#buffer.pending_loads]
       local load_rollback = buffer.load_rollback
       local after_load = newest_load and newest_load.number == buffer.loads_sent and {number = newest_load.number,
-        previous = newest_load.previous,
+        path = newest_load.path, previous = newest_load.previous,
         rollback = load_rollback and not load_rollback.applied and not load_rollback.arm and load_rollback or nil} or nil
       S.lib.buffers.unresolved_before_change(slot)  -- #2064, before the take changes the slot
       -- last, the wall clock modulo 1000 s at the send (a float32 keeps
       -- about 61 us there): the engine starts a synced take delay after it,
       -- however long the command waits for a busy sclang (#565)
-      settled_takes[slot] = nil
+      settled_takes[slot], canceled_takes[slot] = nil, nil
       local number = buffer.records_sent % MAX_RECORD_NUMBER + 1
       engine.recordBufferRequest(slot - 1, seconds, params:get("record_level"), feedback, params:get("record_source") - 1,
         threshold, loop and 1 or 0, delay, util.time() % 1000, number)
@@ -593,12 +598,14 @@ return function(S)
 
   -- (#2041) What the slot's load `number` left (its entry's previous state
   -- and its rollback), kept by the slot's newest recording when it was sent
-  -- right after that load; nil otherwise. A load, a clear or a new
-  -- recording forgets the take, and with it this
+  -- right after that load, and that take (#2090); nil otherwise. A load, a
+  -- clear or a new recording forgets the take, and with it this
   function M.load_before_take(slot, number)
     local take = takes[slot] or settled_takes[slot]
+    local canceled = canceled_takes[slot]
+    if not take and canceled and S.buffers[slot].kept_state == canceled.previous then take = canceled end
     local after = take and take.number == S.buffers[slot].records_sent and take.after_load
-    if after and after.number == number then return after end
+    if after and after.number == number then return after, take end
   end
 
   -- A file request ends local recording immediately. If its load is rejected,
@@ -742,8 +749,9 @@ return function(S)
     elseif state_code == STATE_RECORDING then
       -- The crossing forgets the arm's loads (#1885): a refusal of a file
       -- sent before the arm, arriving after this report, would otherwise
-      -- take buffer_load_failed's arm branch and rewrite take.previous
-      buffer.arm_loads = nil
+      -- take buffer_load_failed's arm branch and rewrite take.previous, and
+      -- so would the gate's verdict on the load it was sent right after (#2090)
+      buffer.arm_loads, take.after_load = nil, nil
       take.crossing_heard = true
       if take.recovered_armed then adopt_recording_audio(slot, take) end
       take.phase = "recording"
