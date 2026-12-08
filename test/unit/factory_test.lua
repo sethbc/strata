@@ -1775,6 +1775,16 @@ test("a kept scenes copy is no first run", function()
   assert_equal(factory().first_run(), "none")
   assert_equal(marker(context).pending, nil, "nothing pending")
   assert_equal(next(marker(context).loaded), nil, "loaded = {}")
+  -- one line, as the pending refusal prints one; the refusal is for good
+  -- (the marker is found from now on) and SETUP's list still loads the set
+  local said = lines_with(context, "first run is not run")
+  assert_equal(#said, 1, "one console line")
+  assert_equal(said[1], "factory: dusk's first run is not run: scenes of the player's were found ("
+    .. first.data_dir .. "strata/scenes.data.kept.2)", "naming the kept copy")
+  finish_startup(context)
+  assert_true(factory().load("dusk"), "SETUP's list loads it by hand")
+  run_load(context)
+  assert_equal(marked(context), 1, "loaded whole")
 end)
 
 -- a kept name is taken as the data files take it (a link to nothing

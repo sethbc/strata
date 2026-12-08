@@ -659,12 +659,17 @@ return function(S)
       return
     end
     -- a kept scenes copy is the player's too: a first run starts only where
-    -- the next start, finding it pending, would run it again (#2079)
-    if S.scene_file.start_outcome == "missing" and not scenes_kept() and index.first_run then
-      if write_marker({pending = index.first_run, loaded = {}}) and not load_first_run(index.first_run) then
-        write_marker({loaded = {}})
+    -- the next start, finding it pending, would run it again (#2079); one
+    -- it stops says so, as the pending refusal does, and is not tried again
+    if S.scene_file.start_outcome == "missing" and index.first_run then
+      local kept = scenes_kept()
+      if not kept then
+        if write_marker({pending = index.first_run, loaded = {}}) and not load_first_run(index.first_run) then
+          write_marker({loaded = {}})
+        end
+        return
       end
-      return
+      print("factory: " .. index.first_run .. "'s first run is not run: scenes of the player's were found (" .. kept .. ")")
     end
     write_marker({loaded = {}})
   end)
