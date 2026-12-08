@@ -1437,8 +1437,9 @@ checkLongSave.value;
 // (so the subprocess rename after the timeout fails: its blocked unlink
 // leaves the result to the mover), and the mover is then killed: its exit
 // reports the save failed with its number, once, releases the credit and
-// leaves the part beside its destination, where no sweep looks
-// (deleteStaleParts reads only scratchDir, its parent and the settings folder).
+// removes the part (File.delete, which has no line limit: no sweep would
+// reach it beside its destination, deleteStaleParts reading only
+// scratchDir, its parent and the settings folder, #2116).
 {
     var dir = File.realpath(scratchRoot) +/+ "files-blocked-unlink", noBoard = scratchRoot +/+ "no-board-model";
     var levels = List[dir], deep = dir, other, mover, path, part, n, save, reports, line;
@@ -1464,8 +1465,8 @@ checkLongSave.value;
     0.3.wait;
     reports = saveReportsAfter.(n);
     check.((line.size > other.systemCmdLimit) and: { part.size <= other.sndfilePathLimit } and: { reports == [[0, save, true]] }
-        and: { mover[\pending] == 0 } and: { File.exists(part) } and: { PathName(path).isFolder },
-        "files: a save whose own part cannot be unlinked (a % byte part, its unlink line % characters) after both renames fail is reported failed once when the mover exits, its credit released and its part left (#2103; got %, pending %, part %)".format(
+        and: { mover[\pending] == 0 } and: { part.notEmpty } and: { File.exists(part).not } and: { PathName(path).isFolder },
+        "files: a save whose own part cannot be unlinked (a % byte part, its unlink line % characters) after both renames fail is reported failed once when the mover exits, its credit released and its part removed (#2103, #2116; got %, pending %, part left %)".format(
             part.size, line.size, reports, mover[\pending], File.exists(part)));
     h.freeEngine(other);
     if (part.size > 0 and: { File.exists(part) }) { File.delete(part) };
