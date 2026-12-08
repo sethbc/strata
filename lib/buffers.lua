@@ -1700,12 +1700,27 @@ return function(S)
       if load_number == buffer.loads_sent % BUFFER_STATE_LOADS then buffer.reports_held = true end
       return
     end
+    local named
     if span < BUFFER_STATE_LOADS then
-      local named = buffer.loads_sent - (buffer.loads_sent - load_number) % BUFFER_STATE_LOADS
+      named = buffer.loads_sent - (buffer.loads_sent - load_number) % BUFFER_STATE_LOADS
       if named > buffer.loads_proven then buffer.loads_proven = named end
     end
-    -- sent before the engine had the slot's newest load (#578)
-    if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then return end
+    -- sent before the engine had the slot's newest load (#578). (#2145) A 0 s
+    -- under an older count, over a state that reports audio, is that load
+    -- taking effect if the engine's count is Lua's there, which a lost load
+    -- before it would break: noted on the load's entry (zero), it counts
+    -- once a check answers with the slot's count agreed (M.loads_checked)
+    if load_number ~= buffer.loads_sent % BUFFER_STATE_LOADS then
+      if seconds == 0 and named and named > buffer.loads_resolved then
+        for _, list in ipairs({buffer.untracked_loads, buffer.pending_loads}) do
+          for _, load in ipairs(list) do
+            local lowest = load.number == named and reported_hundredths(load.previous)
+            if lowest and lowest > 0 then load.zero = true end
+          end
+        end
+      end
+      return
+    end
     -- the engine had the newest load, so a gate resend naming it is no
     -- lost load's: a plain reload (#1875)
     local newest = buffer.pending_loads[#buffer.pending_loads]
@@ -1824,6 +1839,26 @@ return function(S)
     local held = buffer.reports_held
     buffer.reports_held = false
     if held and agreed and count == buffer.loads_sent then buffer.awaiting_zero = false end
+    -- (#2145) a load's 0 s under its own count (zero) proves it took effect
+    -- once the engine's count agrees with Lua's past it; a disagreeing count
+    -- (a load lost) makes every such count unsure
+    local resolved = buffer.loads_resolved
+    for _, list in ipairs({buffer.untracked_loads, buffer.pending_loads}) do
+      for _, load in ipairs(list) do
+        if load.zero and not agreed then load.zero = nil
+        elseif load.zero and load.number <= count and load.number > buffer.loads_resolved then
+          buffer.loads_resolved = load.number
+        end
+      end
+    end
+    -- the slot weighing an unresolved load under refused ones: every load
+    -- before them has reached the engine, so it holds what the oldest
+    -- refused one replaced
+    local refused = buffer.loads_resolved > resolved and undecided_of(buffer) and buffer.undecided.refused
+    if refused and buffer.loads_resolved >= refused.below then
+      apply_buffer_state(slot, refused.left)
+      buffer_display_changed()
+    end
   end
 
   -- bufferLoadFailed poll: the engine could not use the file of one of the
@@ -1974,10 +2009,21 @@ return function(S)
           buffer.seconds = file.seconds
           S.lib.scan.slot_length_changed(slot)
         end
-      elseif buffer.load_rollback and not buffer.load_rollback.applied and #pending == 0 then
+      elseif buffer.load_rollback and not buffer.load_rollback.applied and #pending == 0
+        and buffer.loads_resolved < load_number then
         -- All tracked files refused, but at least one older outcome is
-        -- unknown. A length cannot identify whose PCM it is.
-        apply_buffer_state(slot, empty_buffer_state("unverified"))
+        -- unknown (#2145): the slot weighs what each unresolved load left
+        -- and what the oldest refused one replaced by the engine's next
+        -- length, and buffers.data keeps the last settled one meanwhile
+        local states = unresolved_states(buffer, load_number)
+        states[#states + 1] = left
+        local weighed = undecided_state(buffer, states, last_settled(states, buffer))
+        local below = buffer.loads_resolved
+        for _, load in ipairs(buffer.untracked_loads) do
+          if load.number < load_number then below = math.max(below, load.number) end
+        end
+        weighed.undecided.refused = {left = left, below = below}  -- (M.loads_checked)
+        apply_buffer_state(slot, weighed)
       else
         apply_buffer_state(slot, left)
       end
