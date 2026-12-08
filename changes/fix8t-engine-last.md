@@ -5,4 +5,4 @@
 - A save to a destination near the path limit whose temporary file could be neither renamed nor removed after its renamer stopped was never reported; it now reports failed and the temporary file is cleaned up at the next start (#2103).
 
 ### Changed
-- The engine check's area times in the workflow, and every statement of their sum, are measured again on SuperCollider 3.13: 2457 s, about 41 minutes, the slowest shards about 451 s (#2007).
+- The engine check's area times in the workflow, and every statement of their sum, are measured again on SuperCollider 3.13: 2467 s, about 41 minutes, the slowest shard about 457 s (#2007).

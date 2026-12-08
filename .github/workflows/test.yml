@@ -298,18 +298,18 @@ jobs:
   # groups are balanced from the per-area times the check prints ("area
   # <name>: <seconds> s"); every area is in exactly one shard
   # (test/unit/docs_test.lua checks it). Rebalance when an area grows.
-  # Area times on SuperCollider 3.13 (s, the larger of two whole Docker 3.13 runs at -j 2 on tree 9638b864 on 2026-12-08 UTC, rounded to the nearest second):
+  # Area times on SuperCollider 3.13 (s, the larger of two whole Docker 3.13 runs at -j 2 on tree 8c31d8da on 2026-12-08 UTC, rounded to the nearest second):
   # lifecycle 230, record 197, types 188, memory 149, effects 141, loops 139, variation 136,
-  # buffers 124, modulation 111, reverb 104, voices 98, files 95, notes 90, outrings 90, mix 81, freeze 74,
-  # rings 70, grains 49, waveform 46, shimmer 44, structure 44, envelopes 37, positions 36, performance 33,
-  # delay 28, onsets 14, tuning 9: 2457 s in all.
-  # The slowest shards are buffers, loops and types and lifecycle, files,
-  # positions and notes, about 451 s of areas each, under each shard's 570 s.
-  # The remaining shard totals are
-  # mix, variation, grains, structure and performance (343 s),
+  # buffers 126, modulation 111, reverb 104, files 101, voices 98, notes 90, outrings 90, mix 81, freeze 74,
+  # rings 70, grains 49, structure 46, waveform 45, shimmer 44, envelopes 37, positions 36, performance 34,
+  # delay 28, onsets 14, tuning 9: 2467 s in all.
+  # The slowest shard is lifecycle, files, positions and notes, about 457 s
+  # of areas, under each shard's 570 s. The remaining shard totals are
+  # buffers, loops and types (453 s),
+  # mix, variation, grains, structure and performance (346 s),
   # modulation, freeze, envelopes, tuning and reverb (335 s),
   # effects, voices and outrings (329 s),
-  # record, waveform, onsets, delay and shimmer (329 s),
+  # record, waveform, onsets, delay and shimmer (328 s),
   # memory and rings (219 s).
   # memory runs first in its shard (areaOrder), so CI's memory figures are the area's alone.
   # Since #652 the areas no longer depend on each other's order, so the grouping is a
