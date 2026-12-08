@@ -2311,4 +2311,117 @@ test("a slot being saved shows saving until its report", function()
   assert_equal(value(), "16.0s", "a failure's report ends it")
 end)
 
+
+-- #2105: what a row names and how bright it is comes from lib/buffers.lua
+-- (S.lib.buffers.row). Every state reads as on 8ba667b4, and a take bound
+-- provisionally from a repeat of the old length, with no report showing it
+-- reached the engine and its check still able to find it lost, reads as
+-- an undecided slot: "-", wait, dim
+local function row_of(context, slot)
+  redraw()
+  local page = local_value("BUFFER_PAGE")
+  local rows = slot_rows(context)
+  local level
+  for _, entry in ipairs(texts_on_row(context, rows[slot])) do
+    if entry.x >= page.slot_x then level = entry.level end
+  end
+  return slot_row_text(context, rows[slot]), level
+end
+local function slot2_report(context, number, seconds)
+  context.polls.fire("bufferState", context.polls.buffer_state_value(2, number, seconds))
+end
+local function slot2_record_state(context, state)
+  local number = local_value("S").buffers[2].records_sent
+  context.polls.fire("recordState", -(((number * 4) + state) * 8 + 1))
+end
+-- slot 2 holds good.wav (4 s); the test answers every check
+local function paced_good_slot()
+  local context = load_strata({ data_subdir = "rows-" .. math.random(1, 1e9), paced_engine = true })
+  finish_startup(context); show_page("BUFFER")
+  context.clock.run_for(1)
+  local S = local_value("S")
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); slot2_report(context, 1, 4)
+  context.clock.run_for(4)
+  context.engine_answers_checks = false
+  return context, S, S.buffers[2]
+end
+local ROW_STATES = {
+  {name = "empty", row = "2 -", level = 2, make = function()
+    local context = load_strata(); finish_startup(context); show_page("BUFFER")
+    return context
+  end},
+  {name = "a loaded file", row = "2 good 4.0s", level = 6, make = paced_good_slot},
+  {name = "a named load not reported yet", row = "2 slow wait", level = 2, make = function()
+    local context = load_strata(); finish_startup(context); show_page("BUFFER")
+    context.set_time(50); load_buffer(2, "/tmp/slow.wav")
+    context.set_time(51.5); slot2_report(context, 1, 0)
+    return context
+  end},
+  {name = "a take", row = "2 take 2 2.0s", level = 6, make = function()
+    local context, S, buffer = paced_good_slot()
+    params:set("record_duration", 2)
+    record_buffer(2); context.clock.run_for(0.2)
+    slot2_record_state(context, 1); slot2_report(context, buffer.loads_sent, 0)
+    context.clock.run_for(2.1)
+    slot2_report(context, buffer.loads_sent, 2); slot2_record_state(context, 2)
+    assert_equal(S.lib.buffers.status(2), "loaded", "the take settled")
+    return context
+  end},
+  {name = "recording", row = "2 good REC", level = 6, make = function()
+    local context, _, buffer = paced_good_slot()
+    record_buffer(2); context.clock.run_for(0.2)
+    slot2_record_state(context, 1); slot2_report(context, buffer.loads_sent, 0)
+    return context
+  end},
+  {name = "finishing", row = "2 good REC", level = 6, make = function()
+    local context, S, buffer = paced_good_slot()
+    record_buffer(2); context.clock.run_for(0.2)
+    slot2_record_state(context, 1); slot2_report(context, buffer.loads_sent, 0)
+    context.clock.run_for(0.5); record_buffer(2)   -- K3
+    assert_equal(S.lib.buffers.status(2), "finishing")
+    return context
+  end},
+  {name = "undecided", row = "2 - wait", level = 2, make = function()
+    local context, S, buffer = paced_good_slot()
+    context.engine_answers_checks = true
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    for _, name in ipairs({"a", "b"}) do
+      context.audio.register("/tmp/" .. name .. ".wav", {channels = 2, frames = 6 * rate, rate = rate})
+    end
+    context.clear_engine_calls()
+    context.lose_engine_call("loadBuffer")
+    load_buffer(2, "/tmp/a.wav"); context.clock.run_for(0.1)
+    load_buffer(2, "/tmp/b.wav"); context.clock.run_for(0.5)
+    local number = context.engine_commands_area.loads[1]
+    slot2_report(context, number, 0); slot2_report(context, number, 6)
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    slot2_report(context, buffer.loads_sent, 6)
+    context.polls.fire("bufferLoadFailed", (buffer.loads_sent * 2) * S.constants.NUM_BUFFERS + 1)
+    context.clock.run_for(2)
+    slot2_report(context, buffer.loads_sent, 6)
+    assert_equal(S.lib.buffers.status(2), "unsettled", "undecided")
+    assert_true(not buffer.loaded and buffer.path == nil, "no file named")
+    return context
+  end},
+  {name = "an unconfirmed take", row = "2 - wait", level = 2, make = function()
+    local context, S, buffer = paced_good_slot()
+    context.lose_engine_call("recordBufferRequest")
+    record_buffer(2); context.clock.run_for(1.2); slot2_report(context, buffer.loads_sent, 4)
+    record_buffer(2)   -- K3
+    for _ = 1, 2 do context.clock.run_for(2.25); slot2_report(context, buffer.loads_sent, 4) end
+    context.clock.run_for(2)   -- past the fallback, no check answered
+    assert_true(buffer.loaded and buffer.take_number == buffer.records_sent, "bound inside, provisionally (#1694)")
+    return context
+  end},
+}
+for _, case in ipairs(ROW_STATES) do
+  test("a row's name and level come from the buffers: " .. case.name .. " (#2105)", function()
+    local context = case.make()
+    local text, level = row_of(context, 2)
+    assert_equal(text, case.row, case.name)
+    assert_equal(level, case.level, case.name .. ": its level")
+    assert_screen_layout(context, "BUFFER: " .. case.name)
+  end)
+end
+
 end

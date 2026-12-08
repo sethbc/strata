@@ -805,7 +805,10 @@ return function(S)
 
   S.register_start(S.constants.START_ORDER.engine_gate, function()
     M.install()
-    local answer = poll.set(ANSWER_POLL, M.answered)
+    local answer = poll.set(ANSWER_POLL, function(value)
+      M.answered(value)
+      S.lib.buffers.note_confirmations()   -- (#2105) a clean check confirms a take
+    end)
     if answer then answer:start() end
     gate.poll = answer
   end)
