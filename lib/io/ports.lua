@@ -313,10 +313,12 @@ return function(S)
 
   S.register_menu_close(function() M.reconcile() end)
 
-  -- Installing again (init run twice) never chains ours to themselves:
-  -- ours installed already, or a wrapper a cleanup left over ours (which
-  -- leads to ours, still holding the kept handler), is left as it is and
-  -- nothing more is kept
+  -- Installing again (init run twice): ours installed already, or a wrapper
+  -- a cleanup left over ours (which leads to ours, still holding the kept
+  -- handler), is left as it is and nothing more is kept. A wrapper installed
+  -- over ours with no cleanup between looks like a found handler and is
+  -- kept, so its chain leads back to ours, where once returns at once (only
+  -- a test runs init twice without a cleanup)
   S.register_start(S.constants.START_ORDER.io_ports, function()
     local hot_plug, module = state.hot_plug, norns_midi()
     local vports = module.vports

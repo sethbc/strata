@@ -639,10 +639,11 @@ end)
 -- #1988: the start step run again with no cleanup between, over a wrapper
 -- installed after init: the module cannot tell the wrapper from a found
 -- handler, so it keeps it, and the wrapper leads back into the module's own
--- handler. Only `once` stops that loop: each handler runs once (the handler
--- found first is no longer reached; only a test reaches this path, since a
--- script load builds a fresh module)
-test("the start step run again over a wrapper with no cleanup between runs each handler once", function()
+-- handler. Only `once` stops that loop: the call back into the module
+-- returns at once, and the handler found first is no longer reached (only a
+-- test reaches this path: norns runs init once per script load, and a reload
+-- runs cleanup first)
+test("the start step run again over a wrapper with no cleanup between returns at once from the call back into the module, and the found handler is no longer reached", function()
   local calls = {}
   local found_add = function(device) calls[#calls + 1] = "found add " .. device.name end
   local found_remove = function(device) calls[#calls + 1] = "found remove " .. device.name end
@@ -665,7 +666,7 @@ test("the start step run again over a wrapper with no cleanup between runs each 
   local unplugged, unplug_problem = pcall(context.midi.unplug, 4)
   assert_true(unplugged, "an unplug returns: " .. tostring(unplug_problem):sub(1, 200))
   assert_equal(table.concat(calls, ", "), "change 4 x, wrapper add, change 4 nil, wrapper remove",
-    "each handler once: the call back into the module's own handler returns at once")
+    "the wrapper and the module's own handler once each: the call back into the module returns at once, the found handler is not reached")
 end)
 
 ---------------------------------------------------------------------------
