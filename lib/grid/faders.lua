@@ -140,40 +140,12 @@ return function(S)
     return util.round(util.linlin(zero_fraction, 1, zero_column, last_column, fraction))
   end
 
-  -- What a voice's fader page shows, as one string: the grid voice, its
-  -- fader page, its page count and the shown faders' keys
-  function M.faders_signature()
-    local voice_idx = S.grid_voice_select
-    local ids = fader_param_ids(voice_idx)
-    local parts = {voice_idx, S.param_page, fader_page_count(voice_idx)}
-    for row = 1, GRID_LAYOUT.fader_rows do
-      local param_id = ids[(S.param_page - 1) * GRID_LAYOUT.fader_rows + row]
-      parts[#parts + 1] = param_id and fader_position(param_id) or 0
-    end
-    return table.concat(parts, ",")
-  end
-
   -- 3.4: the shown macro bank's four param ids (macro_<m>, through
   -- S.lib.macros.bank_macros)
   function M.shown_macro_ids()
     local ids = {}
     for index, m in ipairs(S.lib.macros.bank_macros(S.lib.macros.bank())) do ids[index] = "macro_" .. m end
     return ids
-  end
-
-  -- What the macro faders and the morph show (3.4), as one string: the
-  -- shown bank, its macros' keys, the morph's key, its scenes A to D and
-  -- its position (x and y). The morph and its scenes are set on MOD, the
-  -- arc, a MIDI map and in PARAMETERS too, and none of their actions
-  -- redraws the grids
-  function M.modulation_signature()
-    local parts = {S.lib.macros.bank()}
-    for _, param_id in ipairs(M.shown_macro_ids()) do parts[#parts + 1] = fader_position(param_id) end
-    parts[#parts + 1] = fader_position("morph")
-    for _, param_id in ipairs({"morph_a", "morph_b", "morph_c", "morph_d", "morph", "morph_y"}) do
-      parts[#parts + 1] = params:get(param_id)
-    end
-    return table.concat(parts, ",")
   end
 
   -- What the grids show of params set anywhere (the screen, the arc, a
