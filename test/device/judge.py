@@ -961,8 +961,9 @@ def soak_xruns(summary):
     """(Strata's xruns, the text, what is unread) from a soak's
     consoles.attribute_xruns: the counts measured only with both sides an
     integer and the counter read at two samples or more (`reads`); one
-    unread is never 0 xruns (#1799). Every in-band read after the first
-    counted one must have answered (`failed_reads` 0, #2032): the counter
+    unread is never 0 xruns (#1799). Every in-band read, the soak's read
+    before its loop included, must have answered (`failed_reads` 0, #2032,
+    #2051): the counter
     clears on a read, so a failed read lost the count since the read before
     it, and no share of lost intervals is a measure of the soak (the long
     loads, when a late reply is likeliest, are when #1388's xruns come).

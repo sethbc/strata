@@ -857,24 +857,45 @@ class Consoles(unittest.TestCase):
     def test_only_an_integer_xrun_read_counts_and_the_reads_are_counted(self):
         # #1799: Rig.sample keeps a sample whose in-band read failed with audio_error and no xruns
         failed = [{"t": 10.0 * i, "matron_pid": "1", "audio_error": "rig.audio() timed out"} for i in range(5)]
-        self.assertEqual(consoles.attribute_xruns(failed, []), {"rig": 0, "strata": 0, "strata_reads": [], "reads": 0, "failed_reads": 0})
+        self.assertEqual(consoles.attribute_xruns(failed, []), {"rig": 0, "strata": 0, "strata_reads": [], "reads": 0, "failed_reads": 5})
         odd = [{"t": 0.0, "xruns": 0}, {"t": 10.0, "xruns": 2.5}, {"t": 20.0, "xruns": True}, {"t": 30.0, "xruns": "4"},
                {"t": None, "xruns": 3}, {"t": 40.0, "xruns": 3, "error": "lost"}, {"t": 50.0, "xruns": 1}]
         out = consoles.attribute_xruns(odd, [])
         self.assertEqual((out["reads"], out["strata"]), (2, 1))
         self.assertEqual([s["t"] for s in consoles.xrun_reads(odd)], [0.0, 50.0])
 
-    def test_a_failed_in_band_read_after_the_first_counted_read_is_counted_as_failed(self):
+    def test_every_failed_in_band_read_is_counted_as_failed(self):
         # #2032: rig.audio() clears the xrun counter, so a read that failed (Rig.sample's audio_error with no
-        # xruns) lost the count since the read before it; one before the first counted read lost nothing counted
+        # xruns) lost the count since the read before it, wherever it falls (round 1: one before the first
+        # counted read lost the soak's opening intervals)
         samples = [{"t": 0.0, "audio_error": "rig.audio() timed out"}, {"t": 10.0, "xruns": 0},
                    {"t": 20.0, "audio_error": "rig.audio() timed out"},
                    {"t": 25.0, "xruns": 0, "audio_error": "collectgarbage timed out"},  # its count was read
                    {"t": 30.0, "error": "ssh timed out"},  # the whole sample failed before rig.audio()
                    {"t": 40.0, "xruns": 2}, {"t": 50.0, "audio_error": "rig.audio() timed out"}]
         out = consoles.attribute_xruns(samples, [])
-        self.assertEqual((out["reads"], out["strata"], out["failed_reads"]), (3, 2, 2))
-        self.assertEqual(consoles.attribute_xruns(samples[:2] + samples[3:6], [])["failed_reads"], 0)
+        self.assertEqual((out["reads"], out["strata"], out["failed_reads"]), (3, 2, 3))
+        self.assertEqual(consoles.attribute_xruns(samples[1:2] + samples[3:6], [])["failed_reads"], 0)
+
+    def test_the_soak_s_opening_read_is_the_first_counted_read(self):
+        # #2051: sections.soak renames its read before the loop to xruns_before_soak; that read alone is from
+        # before the run, and the loop's first read counts the soak's own first interval
+        opening = {"t": 1000.0, "xruns_before_soak": 40}
+        rest = [{"t": 1011.5 + 10 * i, "xruns": 0} for i in range(179)]
+        out = consoles.attribute_xruns([opening, {"t": 1001.5, "xruns": 7}] + rest, [])
+        self.assertEqual((out["strata"], out["uncounted_first"], out["reads"], out["failed_reads"]), (7, 40, 181, 0))
+        # the loop's first read failed: the next read's count is the soak's, and the failed read is counted
+        out = consoles.attribute_xruns([opening, {"t": 1001.5, "audio_error": "timed out"},
+                                        {"t": 1011.5, "xruns": 12}] + rest[1:], [])
+        self.assertEqual((out["strata"], out["failed_reads"]), (12, 1))
+        # round 1 of #2032: reads 1 to 90 failed, then 5 xruns: the failed reads are counted
+        head = [dict({"t": 1000.0 + 10 * i}, **({"audio_error": "timed out"} if i <= 90 else
+                                                {"xruns": 5 if i == 91 else 0})) for i in range(1, 181)]
+        out = consoles.attribute_xruns([opening] + head, [])
+        self.assertEqual((out["strata"], out["failed_reads"]), (5, 90))
+        # the opening read itself failed (Rig.sample kept no xruns, so the soak stored None): a failed read
+        out = consoles.attribute_xruns([dict(opening, xruns_before_soak=None, audio_error="timed out")] + rest, [])
+        self.assertEqual((out["strata"], out["failed_reads"]), (0, 1))
 
     def test_the_recorder_s_window_is_the_measured_one_none_by_default(self):
         # xruns/recorder-cost.json and recorder-cost-playing.json: 0 xruns at a
@@ -2603,7 +2624,11 @@ class Judges(unittest.TestCase):
                 ("one failed", {90}, None, judge.NOT_YET),
                 ("the last failed", {180}, None, judge.NOT_YET),
                 ("every read answered", set(), None, judge.PASSED),
-                ("a measured xrun beside failed reads", set(range(2, 100)), 150, judge.FAILED)):
+                ("a measured xrun beside failed reads", set(range(2, 100)), 150, judge.FAILED),
+                # round 1: the soak's head failed, its xruns after (#2032), and the first interval's xruns (#2051)
+                ("reads 1 to 90 failed", set(range(1, 91)), None, judge.NOT_YET),
+                ("the first read failed, the next with xruns", {1}, 2, judge.FAILED),
+                ("xruns in the first interval alone", set(), 1, judge.FAILED)):
             samples = soak(failed, xruns_at)
             good = [s for s in samples if "error" not in s]
             summary = dict(self.soak_summary(), recordings=[], recordings_kind="start-stop",

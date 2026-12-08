@@ -146,23 +146,24 @@ def attribute_xruns(samples, windows, edge_s=RECORDER_EDGE_S):
     when that interval meets the first `edge_s` after a recording's start
     or stop (`windows`: (start, stop); jack_rec joining or leaving JACK's
     graph makes xruns), else Strata's, a recording's steady middle among
-    them. The first read's count is from before the run, and not counted;
-    `reads` says how many reads there were (fewer than two count nothing).
-    `failed_reads`: the in-band reads after the first counted one that
-    failed (audio_error, no xruns; #2032): rig.audio() clears the counter,
-    so each lost the count since the read before it."""
+    them. The first read's count is from before the run, and not counted:
+    a soak's read before its loop (`xruns_before_soak`, sections.soak),
+    so the loop's first read counts the soak's first interval (#2051), else
+    the first read; `reads` says how many reads there were (fewer than two
+    count nothing). `failed_reads`: every in-band read that failed
+    (audio_error and no xruns, or a `xruns_before_soak` not read; #2032):
+    rig.audio() clears the counter, so each lost the count since the read
+    before it."""
     out = {"rig": 0, "strata": 0, "strata_reads": []}
+    kept = [s for s in samples if isinstance(s, dict) and "error" not in s]
+    opening = kept[0] if kept and "xruns_before_soak" in kept[0] else None
     reads = xrun_reads(samples)
+    if (opening is not None and type(opening["xruns_before_soak"]) is int
+            and type(opening.get("t")) in (int, float)):
+        reads = [dict(opening, xruns=opening["xruns_before_soak"])] + [r for r in reads if r is not opening]
     out["reads"] = len(reads)
-    counted = {id(read) for read in reads}
-    after_first = False
-    out["failed_reads"] = 0
-    for sample in samples:
-        if id(sample) in counted:
-            after_first = True
-        elif (after_first and isinstance(sample, dict) and "error" not in sample and "audio_error" in sample
-              and type(sample.get("xruns")) is not int):
-            out["failed_reads"] += 1
+    out["failed_reads"] = sum(1 for s in kept if (type(s["xruns_before_soak"]) is not int if "xruns_before_soak" in s
+                                                  else "audio_error" in s and type(s.get("xruns")) is not int))
     if reads and reads[0]["xruns"]:
         out["uncounted_first"] = reads[0]["xruns"]
     for previous, read in zip(reads, reads[1:]):
