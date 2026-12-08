@@ -894,6 +894,30 @@ test("a scene recall sends its program change, and a program change in is not ec
   assert_equal(sent(device), "program_change 5 1", "the next recall from the norns sends again")
 end)
 
+-- #1989: the program change out has no guard of its own; only send's
+-- remote_holds test keeps it off a port the remote grid holds (whose device
+-- speaks the remote's protocol there)
+test("a scene recall sends no program change to a port a remote grid holds", function()
+  local context, S = started()
+  local device = context.midi.plug(2, "iii grid")
+  params:set("scene_transition_time", 0)
+  capture_scene(5)
+  params:set("midi_pc_out", 1); params:set("midi_pc_out_port", 2); params:set("midi_pc_out_channel", 1)
+  assert_true(S.lib.io_rig.set("remote_grid_port", 2), "the remote grid takes port 2")
+  assert_true(S.lib.io_remote.holds(2), "and holds it")
+  clear(device)
+  recall_scene(5, 0)
+  local changes = {}
+  for _, text in ipairs(lines(device)) do
+    if text:find("^program_change") then changes[#changes + 1] = text end
+  end
+  assert_equal(table.concat(changes, "|"), "", "no program change reaches the held port")
+  assert_true(S.lib.io_rig.set("remote_grid_port", 0), "the remote grid lets port 2 go")
+  clear(device)
+  recall_scene(5, 0)
+  assert_equal(sent(device), "program_change 4 1", "the port let go gets the next recall's program change")
+end)
+
 test("a MIDI output that returns gets the offs of its notes", function()
   local context, S = started()
   context.midi.plug(3, "synth")
