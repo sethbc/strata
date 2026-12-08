@@ -485,8 +485,9 @@ return function(S)
   -- is someone else's, or when the note no longer sounds: a recall or fade
   -- started since (the takeover count), any new own note (S.lib.notes'
   -- slot 1 started: a key, a slice; the note hook below, at once), the
-  -- voice stopped, its source changed (a hand switch or a
-  -- crossing), a new carry of the param, a PSET load, the arrival. A
+  -- voice stopped (the voice_stop hook below, at once), its source changed
+  -- (a hand switch or a crossing), a new carry of the param, a PSET load,
+  -- the arrival. A
   -- change of the note off or the channel mode drops the own note's record
   -- (forget_owner) while the note sounds on as nobody's: the carry goes on
   local carried = {}
@@ -494,20 +495,23 @@ return function(S)
     local carry = carried[id]
     if not carry then return nil end
     local voice = carry.voice
-    if S.lib.scenes.takeovers() ~= carry.takeovers or S.voices[voice].source ~= carry.source
-        or not S.voices[voice].active then
+    if S.lib.scenes.takeovers() ~= carry.takeovers or S.voices[voice].source ~= carry.source then
       carried[id] = nil
       return nil
     end
     return carry
   end
-  local function end_voice_carries(voice, slot)
-    if slot ~= 1 then return end
+  local function end_voice_carries(voice)
     for id, carry in pairs(carried) do
       if carry.voice == voice then carried[id] = nil end
     end
   end
-  S.register_note_hook({name = "morph carry", started = end_voice_carries})
+  S.register_note_hook({name = "morph carry", started = function(voice, slot)
+    if slot == 1 then end_voice_carries(voice) end
+  end})
+  -- every stop of a voice (S.registry.voice_stop, after its voiceOff), so a
+  -- start before the next apply finds no carry
+  S.register_voice_stop(end_voice_carries)
 
   -- A carried rate's value at the position now, and whether the morph has
   -- reached the edge it moves toward (reach: the multiple of the move from
