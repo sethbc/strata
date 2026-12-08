@@ -1227,10 +1227,33 @@ local function fragment_entries(listing)
   return entries
 end
 
+-- The `git ls-files changes/` listing of the repository at `root`, or nil
+-- and the reason when git cannot make it (no git, not a repository, #2099).
+-- LuaJIT's close reports no exit status, so a line after git's tells; on a
+-- failure git runs again to give its message
+local FRAGMENTS_LISTED = ":fragments listed:"
+local function fragment_listing(root)
+  -- one command, never `cd ... &&`: `a && b && c || a && b` would list again after the marker
+  local command = "git -C " .. h.shell_quote(root) .. " ls-files changes/"
+  local listing = assert(io.popen(command .. " 2>/dev/null && echo " .. h.shell_quote(FRAGMENTS_LISTED) .. " || "
+    .. command .. " 2>&1"))
+  local text = listing:read("*a"); listing:close()
+  local marker = FRAGMENTS_LISTED .. "\n"
+  if text:sub(-#marker) ~= marker then return nil, "git cannot list changes/ in " .. root .. ": " .. text end
+  return text:sub(1, -#marker - 1)
+end
+
 test("every changelog fragment is one file named as a branch, with a heading and a bullet under it (#2003)", function()
-  local listing = assert(io.popen("cd '" .. repo_root .. "' && git ls-files changes/"))
-  local tracked = listing:read("*a")
-  listing:close()
+  local tracked, listing_problem = fragment_listing(repo_root)
+  if not tracked then fail("changes/ could not be listed: " .. tostring(listing_problem)) end
+  -- #2099: a listing git cannot make (no git, not a repository) fails the
+  -- check, never passes it with no fragment read
+  os.execute("mkdir -p " .. h.shell_quote(data_root .. "plain-folder"))
+  for _, where in ipairs({ "not-a-repository", "plain-folder" }) do
+    local missing, problem = fragment_listing(data_root .. where)
+    assert_true(missing == nil and tostring(problem):find(where, 1, true) ~= nil,
+      "a failed listing is reported, naming where: " .. tostring(missing) .. " / " .. tostring(problem))
+  end
   for _, name in ipairs(fragment_entries(tracked)) do
     if name ~= "README.md" then
       local problem = fragment_name_problem(name)
