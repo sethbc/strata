@@ -4586,6 +4586,18 @@ for v = 1, 7 do params:set("v" .. v .. "_attack", v + 1) end
     TAKE_SEEN = {"before": {"status": "loaded", "seconds": "16.0"}, "number": 4, "states": ["recording", "ended"],
                  "answered": 70, "answered_after_end": 0}
 
+    def test_7_5_s_expected_end_is_a_logged_threshold_the_step_uses(self):
+        # #2033 follow-up: the end decides FAILED against NOT YET, so it is a judge threshold the log pins
+        self.assertIn("TAKE_END_S", all_thresholds())
+        self.assertEqual(judge.TAKE_END_S, 24.0)
+        self.assertFalse(hasattr(section7, "SAVE_TAKE_END_S"))
+        # the bound it must clear: the take, its stop fade, the press behind the gate's largest burst, one poll
+        # period and its reply limit (section17.SESSION_TAKE_POLL_S each)
+        import section17
+        bound = judge.TAKE_S + 0.005 + 0.32 + 2 * section17.SESSION_TAKE_POLL_S
+        self.assertGreater(judge.TAKE_END_S, bound)
+        self.assertLess(judge.TAKE_END_S, section7.SAVE_TAKE_WAIT_S)
+
     def test_7_5_judges_only_a_take_it_saw_recorded_never_the_slot_s_earlier_audio(self):
         # #2033: a slot 8 that already held the long file's 16 s satisfied the step's poll with no take recorded
         out = {"console_coverage": observed_consoles(), "tier": "standard", "cpu_limited": True,

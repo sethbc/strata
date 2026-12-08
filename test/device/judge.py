@@ -1604,6 +1604,12 @@ def type_costs(out):
 
 
 TAKE_S = 16.0
+# 7.5's take should have ended by this long after the press: save_take turns the record sync and threshold off, so
+# the take starts once the press reaches the engine (at most 0.32 s behind the gate's largest burst, the engine-gate
+# notes) and runs TAKE_S, with its 5 ms stop fade; one poll period and its reply limit (0.25 s each,
+# section17.SESSION_TAKE_POLL_S) make about 16.8 s. The rest is margin for a 600 MHz CM3 serving late, which no
+# figure on record bounds. A read sclang answers after it with no report for the take's number fails 7.5 (#2033)
+TAKE_END_S = 24.0
 
 
 def take_recorded(take):
@@ -1611,9 +1617,9 @@ def take_recorded(take):
     reported the take's own number ended (it recorded, whether or not its
     `recording` was seen); (False, text) when it never recorded: canceled,
     or no report for the number in a read sclang answered after the take's
-    expected end (`answered_after_end`, section7.SAVE_TAKE_END_S after the
-    press); (None, text) otherwise: no slot state before the press, no
-    number, the reports unread, sclang answering only before the take
+    expected end (`answered_after_end`, TAKE_END_S after the press); (None,
+    text) otherwise: no slot state before the press, no number, the
+    reports unread, sclang answering only before the take
     could end, the take only armed, or its end not seen. A wrong FAILED is
     as bad as a wrong PASSED (review round 1)."""
     if not isinstance(take, dict) or not isinstance(take.get("before"), dict):
