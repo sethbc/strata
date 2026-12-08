@@ -1691,6 +1691,29 @@ for _, case in ipairs({{6, true}, {7, true}, {7, false}}) do
   end)
 end
 
+-- #2104 (follow-up): with nothing lost and each load's reports coming back
+-- in the engine's order (its 0 s, then its length, under its own number)
+-- before the next load goes, no report is held, however many loads: each
+-- fixes the engine's count, so the slot reads loaded at once, as on the base
+for _, count in ipairs({7, 8, 14}) do
+  test(count .. " quick loads of one slot, each reported before the next, nothing lost: loaded at once (#2104)", function()
+    local context = load_strata({ data_subdir = "quick-reported-" .. count .. "-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    context.engine_answers_checks = false
+    for n = 1, count do
+      load_buffer(2, "/tmp/l" .. n .. ".wav"); context.clock.run_for(0.05)
+      state_report(context, 2, buffer.loads_sent, 0); state_report(context, 2, buffer.loads_sent, 3)
+      assert_equal(buffer.name, "l" .. n .. ".wav", "load " .. n)
+      assert_equal(S.lib.buffers.status(2), "loaded", "load " .. n .. ": at once, as on the base")
+    end
+  end)
+end
+
 -- #2098: a clear sent while a load still reads, then a refused load: the
 -- slot is undecided (#2096) between good.wav, the loading x.wav and the
 -- cleared slot. x.wav never settled, so buffers.data keeps good.wav, the
