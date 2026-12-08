@@ -5,3 +5,4 @@
 - Two engine comments say what the code does: the stage's dry baseline is set whenever the voice is silent, and a type switch restarts each extra note as the voice's kind of note (a ring stream under a hold freeze) (#2030).
 - The lifecycle notes give the engine's start and free reply counts at one commit, with the 128 sliced Stretch tables (332 buffers each way) and the syncs, so the rows sum to the totals (#2029).
 - The memory notes' buffer memory total on standard is about 92.6 MB, the sum of the slots, the rings, the input ring and the fixed sets the same sentence lists (#2023).
+- The files notes' sweep rule names the onset pass's temporary float files beside a save's among what the stale sweep deletes (#2024).
