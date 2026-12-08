@@ -148,11 +148,24 @@ test("wav.samples reads frames as -1..1 from a frame on, cut at the end", functi
   assert_equal(#wav().samples(path, 4, 1), 0, "from the end on: no frames")
   local none, why = wav().samples(path, -1, 1)
   assert_true(none == nil and type(why) == "string", "a negative first frame is refused")
-  -- a fraction or a non-finite number is no frame: refused, never read across two samples (#2084)
-  for _, range in ipairs({ { 1.5, 2 }, { 0.5, 1 }, { 1, 1.5 }, { 0, 0.5 }, { math.huge, 1 }, { 0, math.huge }, { 0 / 0, 1 } }) do
-    none, why = wav().samples(path, range[1], range[2])
-    assert_true(none == nil and type(why) == "string" and why:find("not a frame range", 1, true) ~= nil,
-      "frames " .. tostring(range[1]) .. ", " .. tostring(range[2]) .. " are refused: " .. tostring(why))
+  -- each refusal names the argument and its fault: a fraction or a
+  -- non-finite number is no frame either, never read across two samples (#2084)
+  local refusals = {
+    { "x", 1, "first_frame x is not a number" }, { 1, "y", "count y is not a number" },
+    { -1, 1, "first_frame -1 is negative" }, { 0, -2, "count -2 is negative" },
+    { 1.5, 2, "first_frame 1.5 is a fraction" }, { 0.5, 1, "first_frame 0.5 is a fraction" },
+    { 1, 1.5, "count 1.5 is a fraction" }, { 0, 0.5, "count 0.5 is a fraction" },
+    { math.huge, 1, "first_frame inf is not finite" }, { 0, math.huge, "count inf is not finite" },
+    { 0 / 0, 1, "first_frame" }, { 0, 0 / 0, "count" },
+  }
+  for _, case in ipairs(refusals) do
+    none, why = wav().samples(path, case[1], case[2])
+    local named = type(why) == "string" and why:find(case[3], 1, true) ~= nil
+    if case[3] == "first_frame" or case[3] == "count" then
+      named = named and why:find("is not finite", 1, true) ~= nil
+    end
+    assert_true(none == nil and named, "frames " .. tostring(case[1]) .. ", " .. tostring(case[2]) .. " are refused naming "
+      .. case[3] .. ": " .. tostring(why))
   end
   none, why = wav().samples(path .. ".missing", 0, 1)
   assert_true(none == nil and type(why) == "string", "a missing file is refused")
