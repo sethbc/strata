@@ -1401,6 +1401,29 @@ test("#2016: a morph crossing to another buffer on one root re-pitches the held 
   assert_near(params:get("v1_buf_rate"), 2 ^ (4 / 12), 1e-9, "the held key's pitch")
 end)
 
+-- #2017: a morph crossing between scenes of equal rates on two roots (slot
+-- 1 at key 60, slot 2 at key 64) writes no rate: only the recall path's
+-- follows (S.lib.scenes.apply_entries) re-pitch the held key, A3 against
+-- the new root
+test("#2017: a morph crossing between equal rates on two roots re-pitches the held key", function()
+  local context = load_strata(); finish_startup(context)
+  local S = local_value("S")
+  held_setup(context, S)
+  if not S.voices[1].active then toggle_voice(1) end
+  params:set("v1_source", 2); params:set("v1_buf_rate", 1); capture_scene(2)
+  params:set("v1_source", 3); params:set("v1_buf_rate", 1); capture_scene(1)
+  params:set("midi_note_off", 2)
+  midi_event({144, HELD.chord[1], 90})
+  context.clock.run_for(0.4)
+  assert_near(params:get("v1_buf_rate"), 2 ^ ((HELD.chord[1] - 64) / 12), 1e-9, "A3 against root 64")
+  for _, position in ipairs({0.1, 0.6, 0.9}) do
+    params:set("morph", position)
+    context.clock.run_for(0.5)
+  end
+  assert_equal(S.lib.samples.rate_root(1), 60, "crossed to slot 1")
+  assert_near(params:get("v1_buf_rate"), 2 ^ ((HELD.chord[1] - 60) / 12), 1e-9, "A3 against root 60")
+end)
+
 test("a quantized voice's MIDI notes snap to the scale, in its freq or buffer rate", function()
   local context = load_strata(); finish_startup(context)
   params:set("scale", option_index("scale", "Minor Pentatonic"))  -- C, Eb, F, G, Bb
