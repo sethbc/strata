@@ -695,6 +695,33 @@ def evaluate(folder, data, provenance):
     return verdict, what, arms
 
 
+# a run's date as the rig writes it (rig.this_run: local time to the minute)
+RUN_DATE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+
+def file_time(path):
+    """A file's modification time written as a run's date, or None when it cannot be read."""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def unrecorded_dates(path, data):
+    """What dates a final.json runs.json has no entry for (#2031): its own
+    `date` when it is written as a run's date, and its file's time; each a
+    (name, date) pair. Neither is vouched for by runs.json, so the file is
+    older than a capture only when every date it has is before that run's."""
+    dates = []
+    own = data.get("date") if isinstance(data, dict) else None
+    if isinstance(own, str) and RUN_DATE.match(own):
+        dates.append(("its own date", own))
+    written = file_time(path)
+    if written is not None:
+        dates.append(("its file's time", written))
+    return dates
+
+
 def judgment(rig, live_path=None):
     """Recompute one complete capture at a time; retain an identified fault on the same build.
     After a live capture (`live_path`), 12.2 replaces a hand override only
@@ -705,7 +732,7 @@ def judgment(rig, live_path=None):
                                     measured=Path(os.path.relpath(live_path, rig.out)).as_posix())
     root = Path(rig.out)
     runs = rig.read_json("runs.json", {})
-    records = []
+    records, dated = [], {}
     for path in sorted(root.glob("12/sliced-link/*/final.json")):
         relative = path.relative_to(root).as_posix()
         try:
@@ -750,6 +777,8 @@ def judgment(rig, live_path=None):
             unrecorded=not isinstance(origin, dict),
         )
         records.append(receipt)
+        if receipt["unrecorded"]:
+            dated[relative] = unrecorded_dates(path, data)
         if live_path is not None and Path(live_path) == path:
             rig.save_json(
                 relative.rsplit("/", 1)[0],
@@ -793,16 +822,35 @@ def judgment(rig, live_path=None):
         measured = [r for r in build if r["verdict"] != "NOT YET"]
         chosen = newest(failed or measured or build)
         verdict, what = chosen["verdict"], chosen["what"]
-    # A final.json runs.json has no entry for cannot be shown older than the chosen capture: it never lets a
-    # pass stand (NOT YET, naming it), and never hides a failure (#2031)
-    unrecorded = sorted(r["path"] for r in records if r["unrecorded"] and r["path"] != chosen["path"])
+    # A final.json runs.json has no entry for is dated by its own date and its file's time (unrecorded_dates):
+    # older than the chosen capture's run by every date it has, it is an earlier run's and is only named. Not
+    # shown older (a date in the run's minute or after, or no date at all), it may be a later run's evidence: it
+    # never lets a pass stand (NOT YET, naming it and how to clear it), and never hides a failure (#2031)
+    def shown_older(row):
+        dates = dated.get(row["path"]) or []
+        return bool(dates) and bool(chosen["date"]) and all(date < chosen["date"] for _, date in dates)
+
+    def dates_text(row):
+        return ", ".join("%s %s" % pair for pair in dated.get(row["path"]) or []) or "nothing dates it"
+    others = sorted((r for r in records if r["unrecorded"] and r["path"] != chosen["path"]),
+                    key=lambda r: r["path"])
+    older = [r for r in others if shown_older(r)]
+    unrecorded = [r["path"] for r in others if not shown_older(r)]
+    for row in older:
+        what += "; %s has no entry in runs.json and is older than the chosen capture's run (%s) by %s: not judged" % (
+            row["path"], chosen["date"], dates_text(row))
     if not unrecorded or verdict in ("FAILED", "NOT YET"):
         unrecorded = []
     else:
         verdict = "NOT YET"
-        what = ("%s %s no entry in runs.json, so its run can be neither dated nor identified, and 12.2 cannot rest "
-                "on an older capture (rerun `step link_clock sliced`); the chosen capture read: %s" % (
-                    ", ".join(unrecorded), "has" if len(unrecorded) == 1 else "have", what))
+        what = ("%s %s no entry in runs.json and %s not shown older than the chosen capture (run %s): %s. It may "
+                "be a later run's evidence, so 12.2 does not rest on the chosen capture while it stands. If it is "
+                "this rig's run, restore its entry in runs.json; if not, move it out of 12/sliced-link/; then "
+                "`rig.sh rejudge 12.2`. The chosen capture read: %s" % (
+                    ", ".join(unrecorded), "has" if len(unrecorded) == 1 else "have",
+                    "is" if len(unrecorded) == 1 else "are", chosen["date"] or "undated",
+                    "; ".join("%s: %s" % (r["path"], dates_text(r)) for r in others if r["path"] in unrecorded),
+                    what))
     rig.verdict(
         "12.2",
         verdict,
