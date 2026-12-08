@@ -171,7 +171,9 @@ return function(S)
   -- look is also taken at every LFO step (look_at_macros, read only, from
   -- the module's step hook), not only when a voice's prepare reaches the
   -- macros: a macro set while every voice stopped earlier (frozen, held)
-  -- stands at its own value when a fade begins. Only a macro with a row on
+  -- stands at its own value when a fade begins; and as a fade or the morph
+  -- begins (M.look_before_move, #2070), so a value set by hand since the
+  -- last step stands too. Only a macro with a row on
   -- some voice's Stretch input or the master density can count, so only
   -- those are read
   local macro_still = {}
@@ -367,6 +369,11 @@ return function(S)
     -- safely warm the replacement once that selection is on the wire.
     repair[voice] = true
   end})
+
+  -- #2070: the standing look, taken by a fade's start (recall_scene) and
+  -- the morph's clock start just before either runs, so a value set by
+  -- hand since the last LFO step stands, as the fade or the morph finds it
+  function M.look_before_move() look_at_macros() end
 
   function M.stretch_value_changed(id)
     local voice = stretch_inputs[id]
