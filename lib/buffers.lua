@@ -473,6 +473,9 @@ return function(S)
 
   -- The post-arm files all refused. A matching cancellation and current
   -- length identify what survived only once the pre-arm files also resolve.
+  -- (#2065) A complete settle with audio leaves the rollback in place:
+  -- every later report finds the same state, and the next load, clear or
+  -- recording replaces it, so dropping it here changed nothing shown
   local function settle_refused_arm(slot, rollback)
     local arm = rollback.arm
     local state
@@ -482,7 +485,6 @@ return function(S)
         S.buffers[slot].load_rollback = nil
       elseif arm.known or resolve_ending_take(slot, arm) then
         state = arm.take.previous
-        if arm.complete then S.buffers[slot].load_rollback = nil end
       end
     end
     state = state or arm.unverified
