@@ -477,6 +477,46 @@ class SlicedLink(unittest.TestCase):
                     self.assertEqual(entry.get("engine_broken"), broken)
                     self.assertIn(record["capture"], entry["evidence"])
 
+    def test_an_unreadable_newer_final_is_dated_by_its_run_and_never_lets_an_older_build_pass(self):
+        # #2031, review round 1: save_json is a plain write, so a stub final.json can be truncated or empty;
+        # runs.json still holds the run's commit, date and broken engine
+        import rejudge
+        import rig as rigmod
+        import sliced_link as s
+        from unittest.mock import patch
+
+        pi4 = "Raspberry Pi 4 Model B Rev 1.5"
+        broken = ["sclang", "Crone.engine is nil"]
+        for body in ('{"commit": "bbbbbbb", "da', ""):
+            for recorded, expected in ((True, "FAILED"), (False, "NOT YET")):
+                with self.subTest(body=body, recorded=recorded), tempfile.TemporaryDirectory() as td:
+                    rig = rigmod.Rig("offline.invalid", td)
+                    old = dict(capture="a" * 32, model=pi4, hardware="h" * 64, date="2026-12-04 08:00",
+                               commit="aaaaaaa")
+                    rig.save_json("12/sliced-link/" + "a" * 32, "final", old, run=old)
+                    stub = dict(commit="bbbbbbb", date="2026-12-05 08:00", capture="b" * 32, mode="sliced")
+                    if recorded:
+                        stub["engine_broken"] = list(broken)
+                    live = rig.save_json("12/sliced-link/" + "b" * 32, "final", stub, run={
+                        k: stub.get(k) for k in ("commit", "date", "capture", "hardware", "model", "engine_broken")})
+                    with open(live, "w", encoding="utf-8") as handle:
+                        handle.write(body)
+                    real = s.evaluate
+                    with patch.object(s, "evaluate", side_effect=lambda f, data, run: (
+                            ("PASSED", "observed", []) if data.get("capture") == "a" * 32 else real(f, data, run))):
+                        rig.engine_broken = tuple(broken) if recorded else None
+                        s.judgment(rig, live)
+                        for replay in (False, True):
+                            if replay:
+                                rejudge.rejudge(rigmod.Rig("offline.invalid", td), only=["12.2"])
+                            entry = rig.read_json("verdicts.json", {})["12.2"]
+                            self.assertEqual((entry["verdict"], entry["commit"]), (expected, "bbbbbbb"),
+                                             entry["what"])
+                            self.assertIn("unreadable sliced capture", entry["what"])
+                            if recorded:
+                                self.assertEqual(entry.get("engine_broken"), broken)
+                                self.assertIn("Crone.engine is nil", entry["what"])
+
     def test_a_live_run_records_its_broken_engine_in_final_json_and_12_2_fails_on_it(self):
         # #2035: the record `run` writes is the only way a live run's broken engine reaches 12.2 (#1806)
         import rejudge
