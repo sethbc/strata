@@ -1,3 +1,4 @@
 ### Fixed
 - The Wave voice no longer aliases at high pitches: above about 240 Hz its brightest tables soften with the pitch, so no harmonic it plays folds back into the audible band, and a pitch bent past what the voice can play cleanly is silent; below that pitch it sounds exactly as before (#1978).
 - The engine check's rings area now fails when a ring writer ignores its phase bus and starts at frame 0; its old window let such a writer pass (#1991).
+- The engine check's performance area now holds the engine to refusing `buffer_seconds 60.0`, `6e1` and `0x3C` in the active file, the forms a number reader takes as 60 and Lua's reader refuses (#1975).
