@@ -7,3 +7,4 @@
 - Device rig: 6.1 counts a long save only when the soak saw it queued and then written, never one Strata refused or the engine failed (#2050).
 - Device rig: a set-aside window is known by its kept folder's identity as well as its day-dated name, so a window reopened the same day never takes the last one's file backup (#2042).
 - Device rig: `step tier` and `step proof6` force the tier only inside the set-aside window, in its first-run folder, and put the setting back only in the window it was kept in, never into the player's performance.data (#2049).
+- Device rig: a sliced Link fixture killed before it saved its file backup's record no longer leaves its owner file stuck: its receipt records the window first (#2045).

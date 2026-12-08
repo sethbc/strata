@@ -258,7 +258,11 @@ class Fixture:
         initial_engine = wait_idle_reader(rig)
         snapshot = invoke(rig, "snapshot", self.token, self.remote)
         require(isinstance(snapshot, str) and snapshot.startswith("return {"), "missing instrument snapshot")
-        self.original = dict(token=self.token, snapshot=snapshot, engine=initial_engine, files=side_hashes(rig))
+        # the window the side files are about to be kept from, in the receipt before keep_files runs, so the
+        # recovery knows it whenever the run is killed (#2045)
+        window, window_id = norns.open_window_identity(rig)
+        self.original = dict(token=self.token, snapshot=snapshot, engine=initial_engine, files=side_hashes(rig),
+                             window=window, window_id=window_id)
         path = Path(rig.out, self.folder, "original.json")
         require(not path.exists(), "this capture ID already has a fixture receipt")
         rig.save_json(self.folder, "original", self.original)
@@ -285,9 +289,15 @@ class Fixture:
 
     def _kept_record(self, origin):
         """The side-file backup's record this fixture saved at its start
-        (file-backup.json beside its receipt), or {} when there is none."""
+        (file-backup.json beside its receipt); without it (a kill before it
+        was saved), the window its receipt recorded before the backup
+        (#2045); else {}."""
         path = origin.parent / "file-backup.json"
-        return json.loads(path.read_bytes()) if path.exists() else {}
+        if path.exists():
+            return json.loads(path.read_bytes())
+        if "window" in self.original:
+            return {"window": self.original["window"], "window_id": self.original.get("window_id")}
+        return {}
 
     def _backup_rig(self):
         from types import SimpleNamespace

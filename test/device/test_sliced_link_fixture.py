@@ -528,6 +528,9 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
         f.Fixture(rig,'a'*32).__enter__()
         (data/'buf8.peaks').write_text('fixture')
         os._exit(73)
+    if action=='kill-before-save-json':  # #2045: killed between keep_files and file-backup.json
+        (home/'first'/'sliced-link'/('a'*32)/'file-backup.json').unlink()
+        sys.exit(0)
     if action=='by-hand':  # the settle step failed; the window restored by hand
         for name in ('buf8.peaks','buf8.onsets'): (data/name).unlink()
         data.rmdir(); kept.rename(data)
@@ -567,7 +570,11 @@ with patch.object(f.norns,'home',return_value=str(home)), patch.object(f,'invoke
                        # #2042: window B opened the same day before any recovery: nothing of A's goes into B
                        (("begin", 73), ("by-hand", 0), ("reopen", 0), ("recover-in-b", 0)),
                        (("begin", 73), ("by-hand", 0), ("reopen", 0), ("another-step", 0),
-                        ("after-another-in-b", 0))):
+                        ("after-another-in-b", 0)),
+                       # #2045: the window the side files were kept from is known however early the kill came
+                       (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("recover", 0)),
+                       (("begin", 73), ("kill-before-save-json", 0), ("by-hand", 0), ("another-step", 0),
+                        ("after-another", 0))):
             with tempfile.TemporaryDirectory() as home:
                 for phase, code in stages:
                     p = subprocess.run([sys.executable, "-B", "-c", body, home, phase], cwd=DRIVER.parent,
