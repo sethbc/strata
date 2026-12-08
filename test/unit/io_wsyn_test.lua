@@ -3,7 +3,7 @@
 -- Every command name and argument order is crow's descriptor's
 -- (docs/design/3.6-facts/crow-ii.md §2, W/). The tests that start through
 -- `started` stand a recording double (plan-common.md, Doubles) in for
--- S.lib.io_ii, to switch leading on and off and record each send; the later
+-- S.lib.io_ii, to switch leading on and off and record each send; the other
 -- tests run the real ii module (lib/io/ii.lua) with the crow stub, or take it
 -- away before init.
 -- Run alone: lua test/run.lua io_wsyn
