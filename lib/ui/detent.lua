@@ -74,9 +74,10 @@ return function(S)
   end
 
   -- Run the touch hooks (S.registry.param_touch, 3.4) after a user edit has
-  -- set param_id: source is "enc", "arc" or "grid" (lib/grid/faders.lua's
-  -- set_param_from_column calls this too), with before, the value from
-  -- before the edit (#927: a matrix learn's undo puts it back)
+  -- set param_id: source is "enc", "arc", "grid" (lib/grid/faders.lua's
+  -- set_param_from_column calls this too) or "midi" (an E16 turn or a fader
+  -- box's move, lib/io/controllers.lua), with before, the value from before
+  -- the edit (#927: a matrix learn's undo puts it back)
   function M.run_touch_hooks(param_id, source, before)
     for _, hook in ipairs(S.registry.param_touch) do hook(param_id, source, before) end
   end
