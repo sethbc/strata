@@ -33,7 +33,7 @@ No table: `refresh(kind)` compares the rig's port with `held` at each change (a 
 - IO's `controllers` section: the eight settings as `rig` rows, a `status` row of sixteen marks (`|` picked up, `.` waiting), the section status `map clash` or `[--]` when a set port has no device; `layout_states` `no port set`, `port without device`, `both present` and `map clash`;
 - start step 94 (`START_ORDER.io_controllers`) and cleanup step 146 (`CLEANUP_ORDER.io_controllers`); the invariant `controllers`.
 
-`extras/lib/e16/strata.lua`: the E16 scene script (never loaded by norns): `controller.onSysex` checks the header, F7, 7-bit data and the frame's length, then draws the rings (`leds.update`), labels (`slots.update`) and the title (`page.setTitle`). `test/stub_e16.lua` runs it with the E16's globals.
+`extras/lib/e16/strata.lua`: the E16 scene script (never loaded by norns): `controller.onSysex` checks the header, F7, 7-bit data and the frame's length (and a label's index, 0 to 15), then draws the rings (`leds.update`), labels (`slots.update`) and the title (`page.setTitle`). A frame that fails a check does nothing and raises nothing (test: `the E16 script refuses a data byte above 127 and a label index past the sixteenth, with no error (#2008)`). A ring value needs no clamp: with every byte 7-bit it is at most 127 * 128 + 127 = 16383, the ring's top. `test/stub_e16.lua` runs it with the E16's globals.
 
 ## Not done
 
