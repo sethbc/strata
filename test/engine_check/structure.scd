@@ -155,12 +155,15 @@ var checkFreeContained = {
 // bank's 120 buffers go in chunks of windowBankChunk (40) with a drain
 // between, each way (#1387's review), as the sliced Stretch tables' 128
 // go in chunks of drainBatch (40, #1846), so alloc's ceiling is 95. Free's is
-// set from the socket: about 190 replies, less what this session cannot
+// set from the socket with a stated margin (#2056): about 190 replies, the
+// lower of the two device estimates (the first run's above, and about 210
+// of Strata's datagrams in its 180224 bytes in #1391's device run,
+// command-loss.md), which differ by about 20; less what this session cannot
 // hold (a switch's 50 ms cutting sets, 14 own and 16 note synths, and the
-// copy writers of 7 frozen input or voice-source voices: 37), less a few
-// for the estimate: 150 (lifecycle.md, What the start and the free send
-// sclang).
-var replyStretchCeilings = (alloc: 95, free: 150), replyTotalCeilings = (alloc: 500, free: 480);
+// copy writers of 7 frozen input or voice-source voices: 37); less a margin
+// of 23, more than those 20: 130 (130 + 37 = 167; lifecycle.md, What the
+// start and the free send sclang).
+var replyStretchCeilings = (alloc: 95, free: 130), replyTotalCeilings = (alloc: 500, free: 480);
 var checkReplyFlood = {
     var counts = Dictionary.new, stretches = List.new, stretch = 0, total = 0, counting = false, freed = false, left = 0;
     var counter, target, alloc, free, nodes, seconds = ();
