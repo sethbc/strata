@@ -425,16 +425,22 @@ def legacy_original_text(rig, kept):
 def tier_window(rig, what):
     """The set-aside window the tier is forced in (#2049): its kept folder's
     name and identity. Strata's performance.data is written only in the
-    window's first-run folder, never the player's. With no window open, a
-    tier-original.json kept before #2049 (no window) is named in the refusal
-    with its by-hand line, read from the output folder alone (#2121)."""
+    window's first-run folder, never the player's. A tier-original.json kept
+    before #2049 (no window) refuses here with its by-hand line, read from
+    the output folder alone (#2121): with no window open after the window's
+    refusal, with one open before anything but the window check reaches the
+    device, so `step proof6` never runs its benchmark and CPU windows first
+    and neither step writes anything."""
+    kept = rig.read_json(ORIGINAL, None)
+    legacy = legacy_original_text(rig, kept) if isinstance(kept, dict) and "window" not in kept else None
     try:
         name = norns.require_window(rig, what)
     except norns.RigError as refusal:
-        kept = rig.read_json(ORIGINAL, None)
-        if isinstance(kept, dict) and "window" not in kept:
-            raise norns.RigError("%s. %s" % (refusal, legacy_original_text(rig, kept))) from refusal
+        if legacy:
+            raise norns.RigError("%s. %s" % (refusal, legacy)) from refusal
         raise
+    if legacy:
+        raise norns.RigError(legacy)
     window = norns.open_window_identity(rig)
     if window[0] != name:
         raise norns.RigError("%s: expected.json names the window %s, but the device's kept folder is %s"
@@ -450,10 +456,8 @@ def force_tier(rig, choice, seconds, what="tier"):
     tier` to put back. One kept in another window, whose first-run folder
     went with it, is moved aside (keep_earlier) and this window's kept in
     its place. Returns the running tier (rig.status)."""
-    window = tier_window(rig, what)
+    window = tier_window(rig, what)  # refuses a legacy tier-original.json (#2121)
     kept = rig.read_json(ORIGINAL, None)
-    if kept is not None and "window" not in kept:
-        raise norns.RigError(legacy_original_text(rig, kept))
     if kept is not None and not norns.same_window(kept, *window):
         import rig as rig_module
         moved = rig_module.keep_earlier(os.path.join(rig.out, ORIGINAL))
@@ -737,13 +741,11 @@ def tier(rig, choice=None, seconds=None):
     tier standard 16`), or with no arguments put back to tier-original.json's
     (then that file removed), only in the window it was kept in (#2049)."""
     if choice is None:
-        window = tier_window(rig, "tier")
+        window = tier_window(rig, "tier")  # refuses a legacy tier-original.json (#2121)
         original = rig.read_json(ORIGINAL, None)
         if original is None:
             rig.log("no tier-original.json: the setting was never forced")
             return 0
-        if "window" not in original:
-            raise norns.RigError(legacy_original_text(rig, original))
         if not norns.same_window(original, *window):
             raise norns.RigError(
                 "tier-original.json was kept in the set-aside window %s, not the one open now (%s): nothing put "

@@ -473,6 +473,47 @@ class SetAsideWindow(unittest.TestCase):
                     self.assertEqual(rig.read_json(section7.ORIGINAL, None), legacy)
                     self.assertEqual(sorted(os.listdir(out)), ["expected.json", section7.ORIGINAL])
 
+    def test_a_legacy_tier_file_stops_the_tier_steps_before_anything_long_or_written_in_a_window(self):
+        # #2121: with a window open, a legacy tier-original.json refuses `step proof6` before its board, status and
+        # setting reads, its benchmark, its CPU limit and windows and anything it writes, and `step tier` before
+        # any Lua is sent: only the window's own reads (`test -d` and the listing) may reach the device first
+        import section7
+        legacy = {"performance": "high", "buffer_seconds": 120}
+        long_or_written = ("board_model", "benchmark_s", "limit_cpus", "cpus_limited", "window", "setting")
+        for name, call in (("tier", lambda rig: section7.tier(rig)),
+                           ("tier", lambda rig: section7.tier(rig, "standard", 16)),
+                           ("proof6", section7.proof)):
+            with self.subTest(step=name, call=call), tempfile.TemporaryDirectory() as out:
+                rig = rig_module.Rig("offline", out)
+                rig.write_json_atomic("expected.json", {"commit": "0d3804bc", "set_aside": WINDOW})
+                rig.write_json_atomic("tier-original.json", legacy)
+                sent = []
+
+                def ssh(command, **_):
+                    sent.append(command)
+                    if command.startswith("test -d") or command == norns.WINDOW_LISTING:
+                        return "" if command.startswith("test -d") else \
+                            "%s 49:7:100.0\nrig-window-listing 0\n" % WINDOW
+                    raise Sent(command)
+                rig.device = Mock(ssh=Mock(side_effect=ssh), lua=Mock(side_effect=Sent("lua")),
+                                  lua_value=Mock(side_effect=Sent("lua_value")), sc=Mock(side_effect=Sent("sc")))
+                rig.status = Mock(side_effect=Sent("status"))
+                rig.log = Mock()
+                with contextlib.ExitStack() as stack:
+                    stubs = {f: stack.enter_context(patch.object(section7, f, side_effect=Sent(f)))
+                             for f in long_or_written}
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    with self.assertRaises(norns.RigError) as caught:
+                        call(rig)
+                self.assertIn("tier-original.json in %s records no window" % out, str(caught.exception))
+                for function, stub in stubs.items():
+                    stub.assert_not_called()
+                rig.status.assert_not_called()
+                self.assertEqual([c for c in sent if not (c.startswith("test -d") or c == norns.WINDOW_LISTING)], [])
+                for method in ("lua", "lua_value", "sc"):
+                    getattr(rig.device, method).assert_not_called()
+                self.assertEqual(rig.read_json("tier-original.json", None), legacy)
+
     def test_a_legacy_tier_file_s_line_says_where_it_was_kept_only_on_conclusive_evidence(self):
         # #2049, rounds 2 to 4: a tier-original.json a rig before #2049 kept records no window. "Set SETUP back"
         # writes the file over the player's tier and "remove it" lost the player's only record of it (the line now
