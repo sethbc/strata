@@ -1058,7 +1058,10 @@ return function(S)
         local states = unresolved_states(buffer, lost)
         states[#states + 1] = named
         local kept = latest.previous
-        if kept.path == nil or kept.after_cancel then
+        -- (#2145) over a slot already weighing candidates, what it kept
+        if kept.undecided then
+          kept = kept.undecided.saved
+        elseif kept.path == nil or kept.after_cancel then
           kept = rollback and rollback.previous or {}
           if kept.confirm_since ~= nil or kept.checking_load ~= nil or kept.after_cancel then kept = {} end
         end

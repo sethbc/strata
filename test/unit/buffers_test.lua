@@ -2153,6 +2153,40 @@ for _, own_reports in ipairs({true, false}) do
   end)
 end
 
+-- #2145, round 2 (the review's probe F6): the same refusals leave the slot
+-- weighing c1 against mid.wav, and a load sent then is lost; the gate sends
+-- it again and the engine refuses it. What that refusal gives back keeps
+-- the slot's last settled file, mid.wav, never good.wav, which the slot
+-- left a load before mid.wav
+test("a refused resend over a slot weighing an untracked load keeps its last settled file (#2145)", function()
+  local context = load_strata({ data_subdir = "resend-over-weighed-" .. math.random(1, 1e9), paced_engine = true }); finish_startup(context)
+  context.clock.run_for(1)
+  local S = local_value("S")
+  local buffer = S.buffers[2]
+  local rate = S.constants.NORNS_SAMPLE_RATE
+  for name, seconds in pairs({good = 4, mid = 5, c1 = 6, n1 = 7}) do
+    context.audio.register("/tmp/" .. name .. ".wav", {channels = 2, frames = seconds * rate, rate = rate})
+  end
+  load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+  context.clock.run_for(4)
+  load_buffer(2, "/tmp/mid.wav"); context.clock.run_for(0.2); state_report(context, 2, 2, 0); state_report(context, 2, 2, 5)
+  context.clock.run_for(4)
+  for i = 1, 5 do load_buffer(2, "/tmp/c" .. i .. ".wav") end
+  context.clock.run_for(0.2)
+  state_report(context, 2, 3, 0); state_report(context, 2, 3, 6)   -- c1's, under load 3
+  for n = 4, buffer.loads_sent do context.polls.fire("bufferLoadFailed", load_failed_value(2, n)) end
+  assert_equal(S.lib.buffers.status(2), "unsettled", "the slot weighs c1 against mid.wav")
+  context.clear_engine_calls()
+  context.lose_engine_call("loadBuffer"); load_buffer(2, "/tmp/n1.wav")
+  context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+  local loads = context.calls_named("loadBuffer")
+  assert_equal(loads[#loads].args[2], "/tmp/n1.wav", "the gate sent n1.wav again")
+  state_report(context, 2, buffer.loads_sent, 6)
+  context.polls.fire("bufferLoadFailed", load_failed_value(2, buffer.loads_sent))   -- the resend refused
+  save_buffers_to_disk()
+  assert_equal(saved_path(context, 2), "/tmp/mid.wav", "buffers.data keeps the last settled file, never good.wav")
+end)
+
 -- #2112, round 1: the same with c1 settled, then seven or eight lost
 -- loads, the take lost and K3: the last settled state is c1.wav, never a
 -- state Lua could not name, so buffers.data keeps c1.wav throughout
