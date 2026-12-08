@@ -478,6 +478,55 @@ local MODULATION_WALK_OPS = {
   end },
 }
 
+-- The walk's op named name, itself (not a copy of its steps)
+local function walk_op(name)
+  for _, op in ipairs(MODULATION_WALK_OPS) do
+    if op[2] == name then return op[3] end
+  end
+  error("the modulation walk has no op " .. name)
+end
+
+-- #2068: the walk's own "fade crossed" op, its draws given, in the case
+-- #1899's unit test sets up: a release the fade raised and latched at the
+-- decay's end, then cut back by the instant recall, is still allowed at the
+-- next compare because the op reads the times just before its recall
+-- (observe_envelopes); without that call the compare fails it
+test("the walk's \"fade crossed\" op reads the times its fade raised before its recall cuts them back (#1899, #2068)", function()
+  local context = load_strata()
+  finish_startup(context)
+  local S = local_value("S")
+  local model = Model.new(S.constants, h.engine_spec)
+  local calls, call = call_list()
+  context.set_time(100)
+  params:set("v2_env_attack", 0.005); params:set("v2_env_decay", 1)
+  params:set("v2_env_sustain", 0.5); params:set("v2_env_release", 0.2)
+  capture_scene(2)
+  params:set("v2_env_release", 10)
+  capture_scene(1)
+  params:set("v2_env_release", 0.2)
+  S.lib.engine_sync.retrigger(2, 1, "step")
+  call("retrigger", 1, 1)
+  model:feed(calls)
+  local problems = {}
+  model:compare_envelopes(S, problems)
+  local state = { S = S, context = context, model = model, scenes = 2, fade_seconds = 2, counts = {} }
+  -- its draws: a fade toward scene 1 (the long release), run for 8/10 of
+  -- its 2 s (past the decay's end at 1 s), then scene 2 recalled at once
+  local draws = { { 2, 1 }, { 9, 8 }, { 2, 2 } }
+  local function random(count)
+    local draw = table.remove(draws, 1)
+    assert_true(draw ~= nil and draw[1] == count, "the op draws as expected: random(" .. tostring(count) .. ")")
+    return draw[2]
+  end
+  walk_op("fade crossed")(state, random)
+  assert_equal(#draws, 0, "the op made its three draws")
+  assert_equal(state.counts.fades_crossed, 1, "the recall crossed the fade")
+  assert_true(math.abs(params:get("v2_env_release") - 0.2) < 1e-6, "scene 2 cut the release back: " .. params:get("v2_env_release"))
+  assert_true(S.lib.envelopes.value(2) > 0, "Lua's model still releases over the latched time")
+  model:compare_envelopes(S, problems)
+  assert_equal(#problems, 0, "the latched release is allowed: " .. table.concat(problems, "; "))
+end)
+
 -- Every mod source's value now, by key (an idle step allows the sends a
 -- source that moved makes)
 local function source_values(S)
