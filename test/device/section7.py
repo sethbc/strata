@@ -422,11 +422,6 @@ def legacy_original_text(rig, kept):
     return head + text + ". rig.log lines read: " + (legacy_quote(read) or "none")
 
 
-# what `step tier` and `step proof6` write, as their refusal outside a window says it (#2120)
-TIER_WRITES = ("writes Strata's performance.data (the tier setting), in the window's first-run folder and never the "
-               "player's")
-
-
 def tier_window(rig, what):
     """The set-aside window the tier is forced in (#2049): its kept folder's
     name and identity. Strata's performance.data is written only in the
@@ -434,7 +429,7 @@ def tier_window(rig, what):
     tier-original.json kept before #2049 (no window) is named in the refusal
     with its by-hand line, read from the output folder alone (#2121)."""
     try:
-        name = norns.require_window(rig, what, TIER_WRITES)
+        name = norns.require_window(rig, what)
     except norns.RigError as refusal:
         kept = rig.read_json(ORIGINAL, None)
         if isinstance(kept, dict) and "window" not in kept:

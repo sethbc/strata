@@ -292,6 +292,28 @@ class SetAsideWindow(unittest.TestCase):
                 self.assertIn("set-aside window", text)
                 self.assertIn(name, text)
 
+    def test_each_window_step_s_refusal_says_what_it_writes(self):
+        # #2120: every step that needs the window (sections.WINDOWED, and transients_time and proof5, which check it
+        # themselves) refuses with a reason of its own, norns.WINDOW_WRITES', which says what that step writes or
+        # replaces on the device; a step added to the set with no reason fails here, and so does a reason left for
+        # a step no longer in it. The soak (not a step) has its own, and a set load gives its own at its call
+        import section7
+        needs = sections.WINDOWED | {"transients_time", "proof5"}
+        self.assertEqual(set(norns.WINDOW_WRITES), needs | {"soak"})
+        with patch.object(section7, "board_model", return_value="Raspberry Pi 4 Model B Rev 1.4"):
+            for name in sorted(needs):
+                with self.subTest(step=name), tempfile.TemporaryDirectory() as out:
+                    rig = stand_in(out, None)
+                    rig.status = lambda: {"slot_seconds": 16, "tier": "high"}
+                    rig.this_run = lambda: {}
+                    with self.assertRaises(norns.RigError) as caught:
+                        sections.STEPS[name](rig)
+                    self.assertTrue(str(caught.exception).startswith(
+                        "%s %s: it runs only inside the rig's set-aside window" % (name, norns.WINDOW_WRITES[name])),
+                        str(caught.exception))
+        self.assertTrue(self.refused(lambda rig: sections.soak(rig, 1.0)).startswith(
+            "soak %s:" % norns.WINDOW_WRITES["soak"]))
+
     def test_the_tier_steps_refusal_names_what_they_write(self):
         # #2120: `step tier` and `step proof6` write Strata's performance.data (in the window's first-run folder),
         # never a set or a slot: their refusal says so, not the set loads' and slot writes' reason
