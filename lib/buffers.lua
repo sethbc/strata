@@ -92,7 +92,7 @@ return function(S)
       settled_empty = false, seconds = 0, path = nil, confirm_since = nil, missing_path = nil,
       loads_sent = 0, loads_resolved = 0, pending_loads = {}, saves_sent = 0, pending_saves = {}, records_sent = 0,
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
-      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, loads_boundary = 0}
+      kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, clear_proof = false, loads_boundary = 0}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -371,7 +371,10 @@ return function(S)
       missing_path = buffer.missing_path, file_param = buffer.file_selection or _path.audio,
       checking_from = buffer.checking_from, checking_load = buffer.checking_load,
       start = buffer.sent_start, sample_rate = buffer.sample_rate, file_seconds = buffer.file_seconds,
-      undecided = buffer.undecided}
+      undecided = buffer.undecided,
+      -- (#2096) a take the engine reported, its last reported length
+      take_seconds = buffer.take_number ~= nil and not buffer.recording and not buffer.finishing
+        and buffer.confirm_since == nil and buffer.seconds > 0 and buffer.seconds or nil}
   end
 
   -- What a failed load puts back, once the engine has said how the load left
@@ -732,10 +735,16 @@ return function(S)
   -- above, capped at the engine's slot length, which Lua's
   -- buffer_seconds only meets once the poll's slot length has lowered it
   -- (docs/notes/lua/performance.md): any from the standard slot's to
-  -- Lua's. 0 for a settled empty slot (a clear's, an empty start's). nil
-  -- for any other state (a take's, one awaiting a report, a file whose rate
-  -- or length norns could not read): its length is not known
+  -- Lua's. 0 for a settled empty slot (a clear's, an empty start's); a
+  -- take the engine reported, its last reported length (take_seconds).
+  -- nil for any other state (a take still recording, one awaiting a report,
+  -- a file whose rate or length norns could not read): its length is not
+  -- known
   local function reported_hundredths(state)
+    if state.take_seconds ~= nil and state.loaded and not state.after_cancel then
+      local hundredths = math.floor(state.take_seconds * 100 + 0.5)
+      return hundredths, hundredths
+    end
     if state.after_cancel or state.unknown or state.take_number ~= nil or state.confirm_since ~= nil and not state.loaded then
       return nil
     end
@@ -783,15 +792,38 @@ return function(S)
   -- states the engine could still hold until a load after it is reported
   -- (the change itself could be lost), its own state before it included,
   -- are kept in `unsure`, at most BUFFER_SETTLE.tracked_loads + 2 of them.
-  -- (#2096) unsure_clear: a clear is among those changes. A recording's
-  -- arrival shows in its reports and the gate settles a lost one; a clear
-  -- the gate sends again only while it is the slot's latest change
+  -- (#2096) unsure_clear: a clear is among those changes and the engine
+  -- may still hold a state other than the cleared slot (one predicting more
+  -- than 0 s, or not known). A recording's arrival shows in its reports and
+  -- the gate settles a lost one; a clear the gate sends again only while it
+  -- is the slot's latest change. A clear is known to have arrived when a
+  -- 0 s report comes under the number it was sent at (clear_proof): that
+  -- proves it only when the slot was settled audio the engine had reported
+  -- (seconds > 0) with nothing else in flight, no load (loads_resolved ==
+  -- loads_sent), recording, check or wait for a 0 s; any other change sent
+  -- since (a load, numbered anew; a recording, which can empty the slot)
+  -- ends the proof. Over a load still reading, the engine itself may still
+  -- report 0 s (a load over audio reports 0 s as it takes effect), so a 0 s
+  -- proves nothing then, and only a later load's report does
   function M.unresolved_before_change(slot, clear)
     local buffer = S.buffers[slot]
     local states = unresolved_states(buffer, buffer.loads_sent)
     add_state(states, M.shown_state(slot))
     if #states > BUFFER_SETTLE.tracked_loads + 2 then states = {{unknown = true}} end
-    buffer.unsure_clear = clear == true or (buffer.unsure ~= nil and buffer.unsure_clear)
+    if clear then
+      local differs = false
+      for _, state in ipairs(states) do
+        local lowest, highest = reported_hundredths(state)
+        if lowest ~= 0 or highest ~= 0 then differs = true; break end
+      end
+      buffer.unsure_clear = differs
+      buffer.clear_proof = differs and buffer.loaded and buffer.seconds > 0 and buffer.confirm_since == nil
+        and buffer.checking_from == nil and not buffer.recording and not buffer.finishing and not buffer.awaiting_zero
+        and buffer.undecided == nil and buffer.loads_resolved == buffer.loads_sent
+    else
+      buffer.unsure_clear = buffer.unsure ~= nil and buffer.unsure_clear
+      buffer.clear_proof = false
+    end
     buffer.unsure, buffer.loads_boundary = states, buffer.loads_sent
   end
 
@@ -1562,6 +1594,10 @@ return function(S)
     buffer.loads_resolved = buffer.loads_sent
     -- (#2064) a load after the last clear or recording reported: what it kept is past
     if buffer.loads_sent > buffer.loads_boundary then buffer.unsure, buffer.unsure_clear = nil, false end  -- (#2096: a load's entry keeps a clear's)
+    -- (#2096) the clear's own 0 s, where it proves the clear arrived
+    if seconds == 0 and buffer.clear_proof and buffer.loads_sent == buffer.loads_boundary then
+      buffer.unsure_clear, buffer.clear_proof = false, false
+    end
     if (buffer.finishing or settled_replacement(buffer)) and not S.lib.record.accepts_finishing_length(slot, seconds) then return end
     if buffer.load_rollback then
       buffer.load_rollback.seconds = seconds
