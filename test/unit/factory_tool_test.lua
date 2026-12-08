@@ -1723,6 +1723,34 @@ test("rules: the standard tier's exemption lifts only its range: a freeze mode's
   assert_true(not names(problems, "freeze_mode"), "spectral passes:\n" .. listed(problems))
 end)
 
+test("rules: an exempt param's value past the high tier's range fails, line and scene, naming that range (#2131)", function()
+  local verify = tool("verify")
+  local options
+  with_session({tier = "high"}, function() options = params:lookup_param("v1_freeze_mode").count end)
+  local past = options + 1
+  local function count(problems, text)
+    local found = 0
+    for _, problem in ipairs(problems) do
+      if problem:find(text, 1, true) then found = found + 1 end
+    end
+    return found
+  end
+  local dir = built_copy("exempt-past-high")
+  set_line(dir, "probe", "v1_freeze_mode", tostring(past))
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = past end)
+  local ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not ok, "the rules fail:\n" .. listed(problems))
+  local range = "is outside the high tier's range (1 to " .. options .. ")"
+  assert_equal(count(problems, "the line v1_freeze_mode = " .. past .. " " .. range), 1, "the line named once:\n" .. listed(problems))
+  assert_equal(count(problems, "probe: scene 2's v1_freeze_mode = " .. past .. " " .. range), 1,
+    "the scene's entry named once:\n" .. listed(problems))
+  -- the high tier's last option, past the standard tier's range, passes
+  set_line(dir, "probe", "v1_freeze_mode", tostring(options))
+  change_data(dir .. "probe/set.scenes.data", function(scenes) scenes[2].data.voices[1].values.freeze_mode = options end)
+  ok, problems = verify.rules(dir, "probe", verify.index(dir))
+  assert_true(not names(problems, "freeze_mode"), "the high tier's last option passes:\n" .. listed(problems))
+end)
+
 test("verify's read-back on the standard tier lifts only an exempt line's range: within it the line is read back (#2125)", function()
   -- v1_amp exempt for the test: scene 1 holds 0.25 where set.params holds
   -- 0.4, inside the standard range, so the standard tier reads it back too
