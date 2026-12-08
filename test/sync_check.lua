@@ -17,7 +17,16 @@
 -- may be read or set, and engine.commands read in COMMANDS_READER
 -- (lib/engine_gate.lua) alone; a table key or function parameter named
 -- engine ({ engine = 1 }, function(engine)) and #engine name no command and
--- pass.
+-- pass. Every way through the globals' table is an error too (#2037): _G
+-- or _ENV but as a field other than engine (_G.print passes; _G.engine,
+-- _G["engine"], rawget(_G, "engine"), local G = _G and a parameter named
+-- _ENV fail), and a string literal whose whole text is "_G", "_ENV" or
+-- norns' engine module "core/engine" (package.loaded["_G"],
+-- require("core/engine")). A text scan
+-- cannot see a route built at run time: a name joined or escaped in a string
+-- ("core/" .. "engine", "\95G"), code loaded from a string (load) or the
+-- debug library (debug.getupvalue, debug.getregistry); no script file uses
+-- load or any debug function but debug.traceback.
 --
 -- Standalone:  lua test/sync_check.lua   (exit status 1 on mismatch)
 -- As a module: require("sync_check").run(repo_root) -> ok, problems, summary
@@ -178,15 +187,51 @@ end
 -- stays as it is and is checked as one)
 sync_check.COMMANDS_READER = "lib/engine_gate.lua"
 
+-- #2037: the names of the globals' table, and the strings that reach it
+-- or norns' engine module (package.loaded["_G"], require("core/engine")):
+-- each reaches the engine past a check that reads the global by its name
+sync_check.GLOBAL_TABLES = { "_G", "_ENV" }
+sync_check.ENGINE_ROUTE_STRINGS = { ["_G"] = true, ["_ENV"] = true, ["core/engine"] = true }
+
+-- Every use of _G or _ENV but a field other than engine (_G.print), and
+-- every string literal whose text is one of ENGINE_ROUTE_STRINGS, through
+-- problem(offset, text). sanitize_lua keeps every offset, so a string's
+-- text is read from the source
+local function global_table_problems(sanitized, lua_source, problem)
+  for _, table_name in ipairs(sync_check.GLOBAL_TABLES) do
+    local search_from = 1
+    while true do
+      local start, finish = sanitized:find("%f[%w_]" .. table_name .. "%f[^%w_]", search_from)
+      if not start then break end
+      search_from = finish + 1
+      local field = sanitized:match("^%s*%.%s*([%a_][%w_]*)", finish + 1)
+      if field == "engine" then
+        problem(start, table_name .. ".engine reaches the engine past the check")
+      elseif not field then
+        problem(start, table_name .. " is used other than as a field, so the check cannot see whether it reaches the engine")
+      end
+    end
+  end
+  for first, last in sanitized:gmatch("()[\"']_*[\"']()") do
+    local raw = lua_source:sub(first, last - 1)
+    local text = raw:match('^"(.*)"$') or raw:match("^'(.*)'$") or raw:match("^%[=*%[(.-)%]=*%]$")
+    if text and sync_check.ENGINE_ROUTE_STRINGS[text] then
+      problem(first, 'the string "' .. text .. '" reaches the engine past the check')
+    end
+  end
+end
+
 -- Every use of the global `engine` that is not an engine.<name>(...) call,
 -- engine.name, a table key or parameter named engine, or #engine (and, in
--- COMMANDS_READER, a read of engine.commands): { line = n, text = description }
+-- COMMANDS_READER, a read of engine.commands), and every way through the
+-- globals' table (global_table_problems): { line = n, text = description }
 function sync_check.lua_reference_problems(lua_source, path)
   local sanitized = sanitize_lua(lua_source)
   local problems = {}
   local function problem(offset, text)
-    table.insert(problems, { line = line_number(sanitized, offset), text = text })
+    table.insert(problems, { line = line_number(sanitized, offset), text = text, offset = offset })
   end
+  global_table_problems(sanitized, lua_source, problem)
   local search_from = 1
   while true do
     local start, finish = sanitized:find("%f[%w_]engine%f[^%w_]", search_from)
@@ -209,6 +254,8 @@ function sync_check.lua_reference_problems(lua_source, path)
       end
     end
   end
+  -- in the source's order (an offset holds at most one problem)
+  table.sort(problems, function(a, b) return a.offset < b.offset end)
   return problems
 end
 

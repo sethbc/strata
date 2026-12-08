@@ -72,46 +72,42 @@ test("sync_check lets lib/engine_gate.lua alone read engine.commands (#1391)", f
     "the whole check fails on another file's read")
 end)
 
--- #1861: the sync check reads the global engine by its name, so the
--- globals' table (_G.engine, _G["engine"], rawget(_G, "engine")) would
--- reach engine.commands, or a command, past it. No script file names the
--- engine through _G or _ENV: { "path:line ..." }
-local function global_table_engine_uses(sources)
-  local found = {}
-  for _, source in ipairs(sources) do
-    local sanitized, text, offsets = sync_check.sanitize_lua(source.text), source.text, {}
-    for _, table_name in ipairs({ "_G", "_ENV" }) do
-      local name = "%f[%w_]" .. table_name .. "%f[^%w_]%s*"
-      for offset in sanitized:gmatch("()" .. name .. "%.%s*engine%f[^%w_]") do offsets[#offsets + 1] = offset end
-      -- a string index: its text read from the source (sanitize_lua keeps every offset)
-      for offset, first, last in sanitized:gmatch("()" .. name .. "%[%s*()[\"']_*[\"']()%s*%]") do
-        local raw = text:sub(first, last - 1)
-        if (raw:match('^"(.*)"$') or raw:match("^'(.*)'$") or raw:match("^%[=*%[(.-)%]=*%]$")) == "engine" then
-          offsets[#offsets + 1] = offset
-        end
-      end
-      for offset, first, last in sanitized:gmatch("()%f[%w_]rawget%s*%(%s*" .. table_name .. "%s*,%s*()[\"']_*[\"']()") do
-        if text:sub(first + 1, last - 2) == "engine" then offsets[#offsets + 1] = offset end
-      end
-    end
-    table.sort(offsets)
-    for _, offset in ipairs(offsets) do
-      found[#found + 1] = source.path .. ":" .. (select(2, text:sub(1, offset - 1):gsub("\n", "")) + 1) .. " _G.engine"
-    end
-  end
-  return found
-end
-
-test("no script file reaches the engine through the globals' table, past the sync check (#1391, #1861)", function()
-  local planted = global_table_engine_uses({ { path = "lib/x.lua", text = table.concat({ "local c = _G.engine.commands",
-    'local d = _G["engine"].commands; _G . engine.voiceOn(1, 2, 3, 4, 5, 6, 7)', "local e = rawget(_G, 'engine')",
+-- #1861, #2037: the globals' table reaches the engine past a check that
+-- reads the global by its name (_G.engine, an alias of _G, a string key,
+-- rawget, package.loaded's _G, norns' engine module), so the sync check
+-- refuses every use of _G and _ENV but a field other than engine, a string
+-- that names either, and norns' "core/engine"; a planted file's line fails
+-- the whole check, whatever the call's argument count
+test("sync_check fails on every way to the engine through the globals' table (#1391, #1861, #2037)", function()
+  local planted = {
+    "_G.engine.voiceOff(0)",                      -- the right argument count
+    "local G = _G; G.engine.voiceOff(0, 1, 2)",   -- an alias, the wrong count
+    "local c = _G.engine.commands",
+    '_G["engine"].voiceOff(0)',
+    "_G . engine.voiceOn(1, 2, 3, 4, 5, 6, 7)",
+    "local e = rawget(_G, 'engine')",
     "local f = _ENV.engine; local g = _G[ [[engine]] ]",
-    '-- _G.engine.commands; local s = "_G.engine"; local t = _G.engines; local u = my_G.engine; engine.voiceOff(0)' }, "\n") } })
-  assert_equal(table.concat(planted, "; "), "lib/x.lua:1 _G.engine; lib/x.lua:2 _G.engine; lib/x.lua:2 _G.engine; "
-    .. "lib/x.lua:3 _G.engine; lib/x.lua:4 _G.engine; lib/x.lua:4 _G.engine",
-    "each way through _G or _ENV is found; a comment, a string, another name and a plain call are not")
-  local found = global_table_engine_uses(read_lua_sources())
-  assert_equal(table.concat(found, "; "), "", "the script's files reach the engine only by its name")
+    "local E = package.loaded._G.engine",
+    'local P = package.loaded["_G"]',
+    "local m = require('core/engine')",
+    "local function k(_ENV) return voiceOff end",
+  }
+  local lua_sources, sc_source = read_lua_sources(), engine_sources()
+  local missed = {}
+  for _, text in ipairs(planted) do
+    local sources = { lua_sources[1], { path = "lib/x.lua", text = "local a = 1\n" .. text } }
+    for index = 2, #lua_sources do sources[#sources + 1] = lua_sources[index] end
+    local ok, found = sync_check.check_sources(sources, sc_source)
+    if ok or not table.concat(found, "\n"):find("lib/x.lua:2 ", 1, true) then missed[#missed + 1] = text end
+  end
+  assert_equal(table.concat(missed, " | "), "", "the whole check fails on each planted line")
+  local allowed = table.concat({ "-- _G.engine.voiceOff(0); _ENV.engine", 'local s = "_G.engine"; local t = "the _ENV"',
+    "local u = my_G.engine; local v = _G_x; local w = _G.print; _G.answer = 1", "engine.voiceOff(0)" }, "\n")
+  local problems = sync_check.lua_reference_problems(allowed, "lib/x.lua")
+  local reported = {}
+  for _, entry in ipairs(problems) do reported[#reported + 1] = entry.line .. ": " .. entry.text end
+  assert_equal(table.concat(reported, "; "), "",
+    "a comment, a string that only mentions it, another name, another global's field and a plain call pass")
 end)
 
 test("sync_check accepts a table key or parameter named engine and #engine (#51)", function()
