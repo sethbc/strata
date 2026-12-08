@@ -1503,6 +1503,28 @@ test("a slice that does not exist plays nothing", function()
   assert_true(not S.lib.slices.takes_notes(1), "off")
 end)
 
+-- #2017: a sliced voice plays its slices at its own pitch, so a held MIDI
+-- own key (a plain key held through the switch to the sliced source, its
+-- note with no slice's region) never pitches the voice's rate: neither the
+-- switch nor a change of the slot's root moves it (S.lib.midi_in's
+-- rate_follows)
+test("a held own key never moves a sliced voice's buffer rate, at the switch or a root change (#2017)", function()
+  local context, S = sliced(2, 4, 3)
+  assert_true(S.lib.samples.set(1, "key", 60))
+  params:set("midi_channel_mode", 1)
+  params:set("midi_note_off", 2)
+  params:set("v1_source", S.constants.SOURCE_SYNTH)
+  midi_event({144, 64, 90})
+  local rate = params:get("v1_buf_rate")
+  params:set("v1_source", S.constants.SOURCE_SYNTH + 1)
+  assert_true(S.lib.slices.takes_notes(1), "sliced")
+  local own = S.lib.notes.slots(1)[1]
+  assert_true(own and own.held and own.region == nil, "the key holds the own note, no slice's region")
+  assert_near(params:get("v1_buf_rate"), rate, 1e-12, "the switch leaves the rate")
+  assert_true(S.lib.samples.set(1, "key", 67))
+  assert_near(params:get("v1_buf_rate"), rate, 1e-12, "the root change leaves the rate")
+end)
+
 test("one: every slice note takes the own note and creates no node", function()
   local context, S = sliced(2, 4, 2)
   local resets = 0
