@@ -1474,6 +1474,77 @@ checkLongSave.value;
     levels.reverse.do({ arg level; File.delete(level) });
 }.value;
 
+// A mover that stays alive but never answers (#2106): stopped here by its
+// own pid (the check's engine's, from its state), with a save queued that
+// its fallback cannot settle (as above: the destination made a folder and
+// the part's unlink line too long, so the fallback leaves the result to the
+// mover). Within peaksMoverAnswerSeconds of the handoff the save is reported
+// failed once with its number, its part removed and its credit released,
+// and the mover is given up: a later save renames by subprocess at once.
+// Woken after the bound, the mover's late answer reports nothing more, and
+// it ends on its closed FIFO, the marker it made late removed. The check's
+// own bound, the smallest that still lets the fallback try first. The mover
+// is continued, and killed if it still runs, however the check ends.
+{
+    var dir = File.realpath(scratchRoot) +/+ "files-silent-mover", noBoard = scratchRoot +/+ "no-board-model";
+    var levels = List[dir], deep = dir, other, mover, pid, path, later, part, n, save, laterSave, reports, start, took, laterTook, bound, stopped;
+    var running = { pid.notNil and: { ("kill -0 " ++ pid ++ " 2>/dev/null").systemCmd == 0 } };
+    File.mkdir(dir);
+    other = h.startEngine((settingsDir: dir, modelPath: noBoard));
+    other.areaState[\waveform][\answerSeconds] = other.peaksMoverTimeout + 0.5;
+    bound = other.tryPerform(\peaksMoverAnswerSeconds) ? (other.peaksMoverTimeout + 0.5);
+    mover = other.areaState[\waveform][\mover];
+    pid = mover[\pid];
+    while { (964 - deep.size) > 230 } { deep = deep +/+ String.fill(200, $b); levels.add(deep) };
+    File.mkdir(deep);
+    path = deep +/+ String.fill(964 - deep.size - 1, $s);
+    later = deep +/+ "later.wav";
+    h.commandTo(other, \loadBuffer, 0, stereoPath, 0); h.awaitLoad(0, other);
+    0.2.wait; h.awaitSync;
+    protect {
+        ("kill -STOP " ++ pid).systemCmd;
+        n = saveResults.value.size;
+        h.commandTo(other, \saveBuffer, 0, path, 0, 1);
+        save = other.bufferSaves[0];
+        waitFor.({ mover[\pending] == 1 });
+        start = Main.elapsedTime;
+        part = (path ++ ".*.part").pathMatch.first ? "";
+        File.mkdir(path);
+        waitFor.({ saveReportsAfter.(n).notEmpty }, bound + 2);
+        took = Main.elapsedTime - start;
+        0.2.wait;
+        reports = saveReportsAfter.(n);
+        stopped = running.value and: { mover[\exited].not };
+        check.((reports == [[0, save, true]]) and: { took < (bound + 0.3) } and: { mover[\pending] == 0 } and: { part.notEmpty }
+            and: { File.exists(part).not } and: { mover[\alive].not } and: { stopped },
+            "files: a save queued to a mover that never answers is reported failed once within its bound, its part removed, its credit released and the mover given up (#2106; bound % s, got % after % s, pending %, part left %, mover alive %, still running stopped %)".format(
+                bound, reports, took.round(0.01), mover[\pending], part.notEmpty and: { File.exists(part) }, mover[\alive], stopped));
+        start = Main.elapsedTime;
+        h.commandTo(other, \saveBuffer, 0, later, 0, 1);
+        laterSave = other.bufferSaves[0];
+        waitFor.({ saveReportsAfter.(n).size > 1 }, 3);
+        laterTook = Main.elapsedTime - start;
+        check.((saveReportsAfter.(n) == [[0, save, true], [0, laterSave, false]]) and: { laterTook < other.peaksMoverTimeout } and: { File.exists(later) }
+            and: { mover[\pending] == 0 },
+            "files: a save after the mover is given up renames by subprocess at once (% s, reports %)".format(laterTook.round(0.01), saveReportsAfter.(n)));
+        ("kill -CONT " ++ pid).systemCmd;
+        waitFor.({ mover[\exited] }, 3);
+        0.3.wait;
+        reports = saveReportsAfter.(n);
+        check.((reports == [[0, save, true], [0, laterSave, false]]) and: { mover[\exited] } and: { running.value.not }
+            and: { (path ++ ".*").pathMatch.isEmpty } and: { mover[\pending] == 0 },
+            "files: the given-up mover woken late reports nothing more and ends, the marker it made late removed (#2106; reports %, exited %, left %)".format(
+                reports, mover[\exited], (path ++ ".*").pathMatch));
+    } {
+        ("kill -CONT " ++ pid).systemCmd;
+        if (running.value) { ("kill -KILL " ++ pid).systemCmd; waitFor.({ mover[\exited] }, 2) };
+        h.freeEngine(other);
+        ([later, part] ++ (path ++ ".*").pathMatch).do({ arg name; if (name.size > 0 and: { File.exists(name) }) { File.delete(name) } });
+        File.delete(path);
+        levels.reverse.do({ arg level; File.delete(level) });
+    };
+}.value;
+
 // Renames to one path land in write order whatever carries them: an older
 // save's rename waiting in a stopped mover, then the mover's backlog
 // filled by peaks writes, so a newer save to the same path cannot use the

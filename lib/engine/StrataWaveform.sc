@@ -155,6 +155,18 @@
     // peaksMoverTimeout) polls for the mover's late acknowledgment (s)
     peaksMoverSlowPollStep { ^0.05 }
 
+    // The longest a rename waits for the mover's answer (s, from its
+    // handoff) before it ends whatever the mover does (#2106): a mover
+    // stopped, or hung on a file system that never returns, would hold its
+    // renames unreported and their credit for good. 30 s is twenty times
+    // the longest stall a call on the card was measured to wait on a Pi 4
+    // (1.5 s, a read behind a 115 MB write-out, files.md, The memory
+    // folder), room for a CM3's slower card and a full backlog of four. A
+    // healthy rename is one rename(2) and one create, and its fallback runs
+    // after peaksMoverTimeout anyway: this bound only fails a rename both
+    // carriers left unsettled. The engine check's override: answerSeconds
+    peaksMoverAnswerSeconds { ^areaState[\waveform][\answerSeconds] ? 30 }
+
     // Renames the mover may hold unacknowledged: four (twelve lines), far
     // below a pipe's buffer, so a write to the FIFO never blocks sclang,
     // even with a mover that is stuck
@@ -209,6 +221,8 @@
         mover[\pid] = ("exec sh -c " ++ script.shellQuote ++ " " ++ fifo.shellQuote ++ " < " ++ fifo.shellQuote).unixCmd({
             mover[\alive] = false;
             mover[\exited] = true;
+            // the markers it made for renames already given up (#2106)
+            mover[\late] !? { arg late; late.do({ arg marker; try { File.delete(marker) } }) };
         }, true);
         file = try { File(fifo, "r+e") };
         if (file.notNil and: { file.isOpen }) {
@@ -241,6 +255,29 @@
         mover[\file] = nil;
         try { File.delete(fifo) };
         ("kill " ++ mover[\pid]).unixCmd(nil, false);
+    }
+
+    // A mover that has not answered a rename within peaksMoverAnswerSeconds
+    // is given up (#2106): no rename goes to it again (later ones go by
+    // subprocess at once, as with no mover), and sclang's end of its FIFO
+    // closes, so one that wakes does what it has read and ends on EOF. The
+    // rename's markers, which it may still make, go when it ends (its exit
+    // action), or now if it has: at most two for each of the backlog's
+    // renames, so the list never grows past that
+    giveUpPeaksMover { arg mover, ackPath, failPath;
+        if (mover[\givenUp] != true) {
+            mover[\givenUp] = true;
+            if (mover[\freed].not and: { mover[\alive] }) {
+                postln("strata: the mover has not answered in % s; renames go by subprocess".format(this.peaksMoverAnswerSeconds));
+            };
+            mover[\alive] = false;
+            mover[\file] !? { arg file; try { file.close } };
+            mover[\file] = nil;
+            mover[\late] = List.new(this.peaksMoverBacklog * 2);
+        };
+        if (mover[\exited]) { [ackPath, failPath].do({ arg marker; try { File.delete(marker) } }) } {
+            mover[\late].add(ackPath).add(failPath);
+        };
     }
 
     // Close sclang's end: the mover renames what it has read, then reads EOF and ends
@@ -357,6 +394,24 @@
                     try { File.delete(if (written) { ackPath } { failPath }) };
                     endPending.value;
                     if ((finished.not or: { failedFallback }) and: { mover[\freed].not }) { finished = true; complete.(written) };
+                    nil
+                }
+                { (Main.elapsedTime - started) >= this.peaksMoverAnswerSeconds } {
+                    // No answer within the bound, whatever the cause (a
+                    // stopped or hung mover, markers it cannot inspect):
+                    // the mover is given up, the credit released, and a
+                    // rename no carrier settled ends once, failed unless its
+                    // part is already consumed. The part goes first (by
+                    // File.delete when its unlink line is too long), so a
+                    // mover that wakes finds none to install (#2106)
+                    this.areaCall(\giveUpPeaksMover, mover, ackPath, failPath);
+                    if (delivered.not and: { mover[\freed].not }) {
+                        var outcome = this.unlinkMoverPart(partPath);
+                        finished = true;
+                        if (outcome == \blocked) { try { File.delete(partPath) } };
+                        complete.(outcome == \gone);
+                    };
+                    endPending.value;
                     nil
                 }
                 { mover[\freed] } {
