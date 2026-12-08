@@ -39,7 +39,7 @@ return function(S)
   -- the E16's: the last values echoed, the first target each label shows, the CCs sent (one entry
   -- per number, which the first CC back to match it uses up)
   local echo = {last = {}, first = {}, sent = {}}
-  local faders = {}     -- m -> {high, low, previous, picked, last_set}
+  local faders = {}     -- m -> {high, low, previous, picked, last_set, pending_before}
   local echo_clock = nil  -- the echo clock's handle (S.lib.clocks, #870) while a port is set
   local tick_errors = {}
   local last_strip = nil
@@ -176,9 +176,31 @@ return function(S)
   -- The faders
   ---------------------------------------------------------------------------
 
-  local function new_fader() return {high = nil, low = nil, previous = nil, picked = false, last_set = nil} end
+  -- pending_before: the value from before a 14-bit move whose high byte has
+  -- set the macro and whose low byte has not come yet (its touch waits)
+  local function new_fader()
+    return {high = nil, low = nil, previous = nil, picked = false, last_set = nil, pending_before = nil}
+  end
+
+  -- A fader's move is a hand edit, as an E16 turn or a grid fader is
+  -- (#1938): the touch hooks run once a move, from midi, with the value
+  -- from before it. A waiting 14-bit move's touch runs here when its low
+  -- byte does not come (a high byte alone: the next byte, the next tick or
+  -- a reset)
+  local function flush_touch(m)
+    local state = faders[m]
+    local before = state and state.pending_before
+    if before == nil then return end
+    state.pending_before = nil
+    S.lib.ui_detent.run_touch_hooks(macro_param(m), "midi", before)
+  end
+
+  local function flush_touches()
+    for m = 1, NUM_MACROS do flush_touch(m) end
+  end
 
   local function reset_faders()
+    flush_touches()
     faders = {}
     for m = 1, NUM_MACROS do faders[m] = new_fader() end
   end
@@ -212,7 +234,9 @@ return function(S)
     return state.high / FRAME.cc_max
   end
 
-  local function fader_moved(m, value)
+  -- awaits_low: a 14-bit high byte whose low byte should follow, so the
+  -- move's touch waits for it (pending_before)
+  local function fader_moved(m, value, awaits_low)
     local state = faders[m]
     local id = macro_param(m)
     drop_stale()
@@ -224,13 +248,21 @@ return function(S)
       state.picked = near or crossed
     end
     state.previous = value
+    -- a high byte while another waits: that move ended without its low byte
+    if awaits_low then flush_touch(m) end
     if state.picked then
-      -- a hand edit, as an E16 turn or a grid fader is (#1938): the touch
-      -- hooks run once, from midi, with the value before the set
-      local before = params:get(id)
+      -- one touch a move (flush_touch): a low byte completes the move its
+      -- high byte began, with the value from before that high byte
+      local before = state.pending_before
+      if before == nil then before = params:get(id) end
+      state.pending_before = nil
       params:set(id, value)
       state.last_set = params:get(id)
-      S.lib.ui_detent.run_touch_hooks(id, "midi", before)
+      if awaits_low then
+        state.pending_before = before
+      else
+        S.lib.ui_detent.run_touch_hooks(id, "midi", before)
+      end
     end
     if state.picked ~= was_picked then request_redraw() end
   end
@@ -247,16 +279,18 @@ return function(S)
       if m < 1 or m > NUM_MACROS then return end
     end
     local state = faders[m]
+    local awaits_low = false
     if low then
       state.low = value
       if state.high == nil then return end
     else
+      awaits_low = setting("faders_hires") == "on" and state.low ~= nil
       state.high = value
       -- a new high byte resets the low (MIDI 1.0's 14-bit rule), once a low
       -- byte has been seen: a 7-bit box never sends one
       if state.low ~= nil then state.low = 0 end
     end
-    fader_moved(m, fader_value(state))
+    fader_moved(m, fader_value(state), awaits_low)
   end
 
   ---------------------------------------------------------------------------
@@ -330,6 +364,7 @@ return function(S)
   -- All of a tick's work is contained: a failure prints one line and the clock goes on
   local function tick_work()
     drop_stale()
+    flush_touches()  -- a 14-bit high byte whose low byte did not come
     echo_tick()
     local strip = strip_text()
     if strip ~= last_strip then
