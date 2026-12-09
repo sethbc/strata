@@ -1,6 +1,6 @@
 # Strata release history
 
-Each release in a paragraph: what it added and how it was built. CHANGELOG.md has the full list of changes, docs/decisions/ the decisions and `ROADMAP.md` what comes next.
+Each release in a paragraph: what it added and how it was built. CHANGELOG.md has the full list of changes, docs/decisions/ the decisions and `ROADMAP.md` the releases shipped and any planned next (none yet).
 
 ## Keeping this file
 
@@ -35,7 +35,7 @@ Each release in a paragraph: what it added and how it was built. CHANGELOG.md ha
 - Undo/redo for parameter changes
 - ~~Parameter automation recording~~ ✓ Implemented (v3.4 - four gesture recorders, `lib/gestures.lua`)
 
-The agreed order of the next releases is `ROADMAP.md`.
+No release after 4.0 is planned yet; `ROADMAP.md` would hold the order of any that is.
 
 ## Version 4.0.0 (2026-12-04)
 

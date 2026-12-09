@@ -10,7 +10,7 @@ Strata is an ambient granular soundscape generator for monome norns. The current
 
 **Where things are documented:**
 - `docs/status.md`: **read first.** The open items (with GitHub issues) and the limits to plan around. Update it at the end of each piece of work.
-- `ROADMAP.md`: the order and scope of the coming releases, and what has shipped. `docs/history.md`: each release in a paragraph, and how it was built. CHANGELOG.md: every change of every release.
+- `ROADMAP.md`: what has shipped, and any release planned next (none yet). `docs/history.md`: each release in a paragraph, and how it was built. CHANGELOG.md: every change of every release.
 - docs/design/: one design per release (`docs/design/3.4-design.md`, ...), written before its code and history once it ships. `docs/design/3.0-design.md` is still the reference for behavior; where the code differs, CHANGELOG.md's 3.0 "Deviations from the design" and later entries say how.
 - docs/decisions/: the decisions taken during development, one file per release line, each with what it costs if wrong (`docs/decisions/README.md`). Add a release's decisions there.
 - docs/notes/lua/: the Lua notes, one file per module (the module table below says which). Each opens with "Must not break", then what the module owns and how it works.
