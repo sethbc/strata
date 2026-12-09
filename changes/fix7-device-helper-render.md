@@ -1,8 +1,0 @@
-### Changed
-- The device helper's tests now fail when any of its guards on deletes, moves and overwrites is removed: push --drafts keeping the device's .git, mirror's target list, take-saves' comparison, name checks and refusals, restore's refusal of a player's tuning and of an earlier day's backups, pull's refusal of an earlier pull's folder, and set-aside's refusal of a kept folder that appears before its rename (no behavior change: the helper already had these guards) (#1921).
-- The device helper's test of the copy folder refused inside another working tree now makes that tree itself, so it runs in CI's single checkout and no longer depends on the machine's other worktrees (no behavior change) (#1920).
-- A test ties each shipped cuts sample to the script that renders it: every run checks both files against a recorded checksum, and with sclang 3.14.1 (the version the shipped files are renders of) the set is rendered and compared byte for byte; stand-in tests now reach the render runner's rate and bit-depth check, its sclang exit check, `--all` stopping at the first failure, and its set key and time limit checks (no behavior change) (#1918).
-- The render notes' rule on committed WAVs now says the cuts set's three WAVs are committed under its version 1 and change only with a raised set version, instead of saying no WAV is committed (no behavior change) (#1914).
-
-### Fixed
-- `tools/factory/device.sh set-aside` no longer says "nothing was set aside" when its rename went through and only the connection's reply was lost: it asks the device again and reports the data set aside (with the reminder to restore), nothing set aside, or an unknown state naming the kept folder to check (#1919).
