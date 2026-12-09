@@ -1982,6 +1982,52 @@ for _, answered in ipairs({false, true}) do
   end)
 end
 
+-- #2107, follow-up: the same with two takes after the clear before any
+-- check answers, the second finishing. Once the check shows the clear
+-- arrived, nothing saved names good.wav, the file from before the clear:
+-- the finishing take saves the first take if it settled, else the cleared
+-- slot (a take canceled before it started leaves the clear's empty slot)
+for _, first in ipairs({"canceled", "settled"}) do
+  test("two takes after a clear over a loading file, the first " .. first .. ", the second finishing: "
+      .. "once a check shows the clear arrived, never the file before it (#2107)", function()
+    local context = load_strata({ data_subdir = "clear-two-takes-" .. math.random(1, 1e9), paced_engine = true })
+    finish_startup(context)
+    context.clock.run_for(1)
+    local S = local_value("S")
+    local buffer = S.buffers[2]
+    local function record_state(state) context.polls.fire("recordState", -(((buffer.records_sent * 4) + state) * 8 + 1)) end
+    local rate = S.constants.NORNS_SAMPLE_RATE
+    context.audio.register("/tmp/x.wav", {channels = 2, frames = 6 * rate, rate = rate})
+    load_buffer(2, "/tmp/good.wav"); context.clock.run_for(0.2); state_report(context, 2, 1, 4)
+    context.clock.run_for(4)
+    context.engine_answers_checks = false
+    load_buffer(2, "/tmp/x.wav"); context.clock.run_for(0.1)
+    clear_buffer(2)
+    params:set("record_duration", 2)
+    record_buffer(2)                                                  -- the first take
+    if first == "canceled" then
+      record_buffer(2); record_state(3)   -- K3 before it started
+    else
+      context.clock.run_for(0.2)
+      record_state(1); state_report(context, 2, buffer.loads_sent, 0)
+      context.clock.run_for(2.1)
+      state_report(context, 2, buffer.loads_sent, 2); record_state(2)
+      assert_equal(S.lib.buffers.status(2), "loaded", "the first take settled")
+    end
+    record_buffer(2); context.clock.run_for(0.2)                     -- the second, finishing
+    record_state(1); state_report(context, 2, buffer.loads_sent, 0)
+    context.clock.run_for(0.5)
+    record_buffer(2)   -- K3
+    assert_equal(S.lib.buffers.status(2), "finishing")
+    context.engine_answers_checks = true
+    clear_buffer(5)   -- a counted command: the next check covers the clear
+    context.clock.run_for(S.constants.ENGINE_GATE.check_seconds + 1)
+    assert_equal(S.lib.buffers.status(2), "finishing", "still finishing")
+    assert_equal(saved_path(context, 2), first == "settled" and scratch_take_path(2) or "",
+      "never good.wav")
+  end)
+end
+
 -- #2143: a take heard and ended by K3 whose length Lua never reads (a lost
 -- load before it, so its length comes under the engine's own count; or no
 -- length report at all): the fallback settles it "kept take" with no
