@@ -107,7 +107,7 @@ Their sections of this roadmap were removed on 2026-11-12 (3.5's on 2026-11-13, 
 2. **3.5 note assignment:** both modes, selected voice as the default (3.5, MIDI and MPE).
 3. **3.6 hardware:** crow, Just Friends, W/, ER-301, TELEXo, Teletype, Launchpad, TouchOSC, Disting NT, OXI One, OXI E16, Faderpunk and Faderbank (including the Faderbank 16nx; added 2026-11-11, #555). The E16 takes the place the Midi Fighter Twister had in the brainstorm (no Twister layout is planned).
 4. **Pi 4 RAM:** 8 GB, so the high tier offers buffers up to 300 s (the 3.2 section's "Longer buffers", since removed).
-5. **After the last feature release** (2026-11-08; 3.6 then, 3.8 since 2026-11-11, 3.9 since 2026-11-18): a full code review of the whole project, then 4.0 (no pre-4.0 release was made: `docs/design/4.0-design.md`, decision 9). Every finding, whatever its priority, gets its own issue and its own fix; none is deferred or accepted.
+5. **After the last feature release** (2026-11-08; 3.6 then, 3.8 since 2026-11-11, 3.9 since 2026-11-18): a full code review of the whole project, then 4.0 (no pre-4.0 release was made: `docs/design/4.0-design.md`, decision 9). Every finding, whatever its priority, gets its own issue and its own fix; none is deferred or accepted. *2026-12-08:* this held through the final review's nine rounds and round 9's fix wave; on 2026-12-08 the project's owner ended the review after that wave and kept #2151 as a stated limit of 4.0 (`docs/decisions/4.0.md`).
 
 ## Cross-release decisions (2026-11-08)
 
