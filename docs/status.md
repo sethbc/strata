@@ -57,5 +57,5 @@ Last updated 2026-12-04 for the Strata 4.0.0 package. This file is the hand-off 
 - **Rules and the map of the docs:** AGENTS.md.
 - **Running the checks, and CI:** `docs/checks.md`.
 - **How a session runs work through agents:** `docs/workflow.md`.
-- **The order and scope of the coming releases:** `ROADMAP.md`.
+- **What has shipped, and any release planned next (none yet):** `ROADMAP.md`.
 - **Decisions taken during development**, each with what it costs if wrong: docs/decisions/, one file per release line (`docs/decisions/README.md`).
