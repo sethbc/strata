@@ -86,9 +86,10 @@ return function(S)
   -- or, with `last`, a check that agrees, M.loads_checked).
   -- nil otherwise. unsure and loads_boundary: what the last clear or
   -- recording kept of the states the engine could hold, and loads_sent
-  -- then (unresolved_before_change). clears_sent, and cleared_loads and
-  -- cleared_records (loads_sent and records_sent at the last clear): the
-  -- clear the gate's check can show arrived (M.clear_arrived, #2107).
+  -- then (unresolved_before_change). clears_sent, and cleared_loads
+  -- (loads_sent at the last clear): the clear the gate's check can show
+  -- arrived (M.clear_arrived, #2107); settled_clear: clears_sent when
+  -- last_settled_state was noted (note_settled).
   S.buffers = {}
   for slot = 1, NUM_BUFFERS do
     S.buffers[slot] = {name = "empty", loaded = false, recording = false, finishing = false, restoring = false,
@@ -97,7 +98,7 @@ return function(S)
       checking_from = nil, checking_load = nil, start = 0, sent_start = 0, sample_rate = nil, file_seconds = nil,
       kept_state = nil, take_unsaved = false, awaiting_zero = false, undecided = nil, unsure = nil, unsure_clear = false, clear_proof = false, loads_boundary = 0,
       loads_proven = 0, reports_held = false, last_settled_state = nil, untracked_loads = {},
-      clears_sent = 0, cleared_loads = 0, cleared_records = 0}
+      clears_sent = 0, cleared_loads = 0, settled_clear = 0}
   end
   -- the engine's bufferState, bufferLoadFailed, bufferSaveResult and
   -- takeWriteFailed polls (nil if missing)
@@ -1228,7 +1229,7 @@ return function(S)
     cancel_start_reload(slot)
     local buffer = S.buffers[slot]
     buffer.clears_sent = buffer.clears_sent + 1  -- (before the command: the gate numbers it, #2107)
-    buffer.cleared_loads, buffer.cleared_records = buffer.loads_sent, buffer.records_sent
+    buffer.cleared_loads = buffer.loads_sent
     engine.clearBuffer(slot - 1)
     set_buffer_file_param(slot, _path.audio)
     buffer.arm_loads, buffer.load_rollback = nil, nil
@@ -1964,10 +1965,10 @@ return function(S)
     end
     buffer.unsure, buffer.unsure_clear, buffer.clear_proof = nil, false, false
     buffer.loads_resolved = math.max(buffer.loads_resolved, buffer.cleared_loads)
-    -- with nothing sent since but a take still to settle, the slot last
-    -- settled on what the clear left
-    if buffer.loads_sent == buffer.cleared_loads and buffer.records_sent <= buffer.cleared_records + 1 then
-      buffer.last_settled_state = empty_buffer_state(false)
+    -- with no load sent since, a state noted before the clear is past: the
+    -- slot last settled on what the clear left, or a take noted since
+    if buffer.loads_sent == buffer.cleared_loads and buffer.settled_clear < number then
+      buffer.last_settled_state, buffer.settled_clear = empty_buffer_state(false), number
     end
     buffer_display_changed()
   end
@@ -2297,7 +2298,7 @@ return function(S)
       and buffer.kept_state == nil and undecided_of(buffer) == nil
       and not buffer.awaiting_zero and buffer.loads_resolved >= buffer.loads_sent
       and not (rollback and rollback.applied) and S.lib.record.unshown_take(slot) == nil then
-      buffer.last_settled_state = M.shown_state(slot)
+      buffer.last_settled_state, buffer.settled_clear = M.shown_state(slot), buffer.clears_sent
     end
   end
   remember = function()
