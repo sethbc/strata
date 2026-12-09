@@ -1168,7 +1168,7 @@ return function(S)
         -- At most one pre-arm span (rooted in settled audio) and one
         -- post-arm span. The earlier receipts name only loads before this one.
         previous_arm.last = buffer.loads_sent - 1
-        previous_arm.unverified = empty_buffer_state("unverified")
+        previous_arm.unverified = unverified_arm(buffer)  -- (#2149: saves the last settled state)
         buffer.load_rollback.arm = previous_arm
       end
     end

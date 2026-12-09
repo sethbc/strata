@@ -1390,6 +1390,30 @@ test("a refused arm's undecided slot saves its last settled file, and a check th
   assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], other)
 end)
 
+-- #2149, follow-up: a load over an armed take K3 stopped, refused before
+-- the take's "canceled": the slot shows it unverified until the terminal
+-- and the length after it, and saves its last settled file meanwhile, never ""
+test("a load refused over a stopped armed take saves the last settled file until the take's terminal (#2149)", function()
+  local c = load_strata(); finish_startup(c)
+  local S = local_value("S"); local b = S.buffers[1]
+  local path = settled_source(c, false)
+  load_buffer(1, c.audio_dir .. "first.wav")   -- in flight at the arm
+  params:set("record_sync", 3); params:set("record_threshold", 3)
+  record_buffer(1); late_report(c, 1, 0)
+  record_buffer(1)   -- K3: armed, finishing until its "canceled"
+  load_buffer(1, c.audio_dir .. "refused.wav")
+  c.polls.fire("bufferLoadFailed", b.loads_sent * 16)
+  assert_equal(S.lib.buffers.status(1), "unsettled")
+  save_buffers_to_disk()
+  assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], path, "the last settled file, never \"\"")
+  late_report(c, 1, 3); slot_report(c, 1, 0.25)   -- "canceled", then the length
+  assert_equal(S.lib.buffers.status(1), "unsettled", "first.wav's outcome still unknown")
+  save_buffers_to_disk()
+  assert_equal(c.tab.load(c.data_dir .. "strata/buffers.data").paths[1], path)
+  c.polls.fire("bufferLoadFailed", (b.loads_sent - 1) * 16)   -- first.wav refused too
+  assert_equal(S.lib.buffers.status(1), "loaded"); assert_equal(b.path, path)
+end)
+
 test("a delayed replacement supersedes a long file check but still resolves earlier short loads (#1737)", function()
   for _, arrival in ipairs({"before command", "after arm", "after length"}) do
     h.write_performance_active({tier = "high", buffer_seconds = 300, max_grains = 128,
