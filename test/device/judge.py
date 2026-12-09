@@ -2505,8 +2505,9 @@ SET_ASIDE_ENGINE_ANSWERED = ("the engine is freed, and no write of its is left",
 
 def device_sh_stopped_short(status, text, shows):
     """A device.sh exit that stopped before the behavior under test showed:
-    non-zero, with none of the lines `shows` in its text (#2146)."""
-    return bool(status) and not any(line in (text or "") for line in shows)
+    non-zero, or no exit at all (None: it timed out or could not start),
+    with none of the lines `shows` in its text (#2146)."""
+    return status != 0 and not any(line in (text or "") for line in shows)
 
 
 def restore_after_sets(out):
@@ -2516,10 +2517,11 @@ def restore_after_sets(out):
     observed listing (a list), as 17.3's `restore` does (#1583, #1804). A
     restore that stopped before it judged the folder is NOT YET (#2146)."""
     if device_sh_stopped_short(out.get("status"), out.get("text"), RESTORE_REFUSES_FOLDER):
-        return NOT_YET, ("device.sh restore stopped (exit %s) before it judged the folder, so #1389 was not checked: "
+        return NOT_YET, ("device.sh restore stopped (%s) before it judged the folder, so #1389 was not checked: "
                          "%s (close the window with `step restore`, which judges 17.3 only for the window `step "
                          "first_run` opened, then rerun `step backups_and_restore`)" % (
-                             out.get("status"), " ".join((out.get("text") or "").split())[-300:]))
+                             "no exit status" if out.get("status") is None else "exit %s" % out.get("status"),
+                             " ".join((out.get("text") or "").split())[-300:]))
     problems = []
     if out.get("status") is not None and out.get("status") != 0:
         problems.append("restore refused (%s): %s" % (out.get("status"), (out.get("text") or "")[-200:]))
@@ -2545,8 +2547,6 @@ def restore_after_sets(out):
     if restored is None:
         return NOT_YET, ("no checksums of the data folder after the restore, so nothing compared (rerun `step "
                          "backups_and_restore`). " + what)
-    if out.get("status") is None:
-        return NOT_YET, "restore's exit status not read (rerun the step). " + what
     return PASSED, what
 
 

@@ -795,7 +795,8 @@ class SetAsideWindow(unittest.TestCase):
         """backups_and_restore on its stand-in; `trial` replaces gave_way_trial."""
         import landing10
         import section17
-        restore = Mock(return_value=restore_answer)
+        restore = (Mock(side_effect=restore_answer) if isinstance(restore_answer, BaseException)
+                   else Mock(return_value=restore_answer))
         with patch.object(landing10, "gave_way_trial", trial or Mock(return_value={"trial": 1})), \
                 patch.object(landing10.judge, "backups_gave_way", return_value=("PASSED", "trials")), \
                 patch.object(section17, "load_set", lambda rig, key: None), \
@@ -836,6 +837,47 @@ class SetAsideWindow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "the trial broke"):
                 self.run_backups(rig, data_sums, answer, trial=Mock(side_effect=ValueError("the trial broke")))
             rig.verdict.assert_not_called()
+
+    def test_backups_and_restore_s_restore_that_does_not_finish_is_a_stopped_restore(self):
+        # #2146 (sixth follow-up): restore_window in backups_and_restore's finally raised unguarded when device.sh
+        # timed out or could not start (TimeoutExpired, OSError from device_sh): it replaced any error of the
+        # body, lost the completed trials' #1385 and skipped #1389. Caught as a stopped restore (no exit status,
+        # the error as its text): #1385 recorded, #1389 NOT YET (never FAILED on the kept folder still there),
+        # expected.json left naming the window, the way out (`step restore`) said; an error of the body is raised
+        import subprocess
+        import judge
+        for error in (subprocess.TimeoutExpired(["device.sh", "restore"], 300), OSError("device.sh cannot start")):
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as out:
+                rig, data_sums, _ = self.backups_stand_in(out, None, "dust/data/%s\n" % WINDOW, {"scenes.data": "2"})
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    result, restore = self.run_backups(rig, data_sums, error)
+                self.assertEqual(result, 0)
+                verdicts = {c[0][0]: c[0][1:3] for c in rig.verdict.call_args_list}
+                self.assertEqual(verdicts.get("#1385", (None,))[0], "PASSED")
+                self.assertEqual(verdicts.get("#1389", (None,))[0], judge.NOT_YET, verdicts)
+                self.assertIn("`step restore`", verdicts["#1389"][1])
+                self.assertEqual(rig.read_json("expected.json", {}).get("set_aside"), WINDOW)
+                said = printed.getvalue() + " ".join(c[0][0] for c in rig.log.call_args_list)
+                self.assertIn("`step restore`", said)
+                self.assertIn(type(error).__name__, said)
+            with tempfile.TemporaryDirectory() as out:  # the body's own error is the one raised
+                rig, data_sums, _ = self.backups_stand_in(out, None, "dust/data/%s\n" % WINDOW, {"scenes.data": "1"})
+                with self.assertRaisesRegex(ValueError, "the trial broke"):
+                    self.run_backups(rig, data_sums, error, trial=Mock(side_effect=ValueError("the trial broke")))
+        with tempfile.TemporaryDirectory() as out:  # no kept folder left after it: observed closed, so cleared
+            rig, data_sums, _ = self.backups_stand_in(out, None, "", {"scenes.data": "1"})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.run_backups(rig, data_sums, OSError("device.sh cannot start"))
+            self.assertIsNone(rig.read_json("expected.json", {}).get("set_aside"))
+            said = " ".join(c[0][0] for c in rig.log.call_args_list)
+            self.assertIn("the window is closed", said)
+            self.assertNotIn("Way out: `step restore`", said)
+        # the judge: a restore with no exit status is a stopped restore, NOT YET whatever the folder shows
+        judged = judge.restore_after_sets({"status": None, "text": "device.sh restore did not finish",
+                                           "kept_left": [WINDOW], "sums_before": {"a": "1"},
+                                           "sums_restored": {"a": "2"}})
+        self.assertEqual(judged[0], judge.NOT_YET, judged[1])
 
     def test_backups_and_restore_s_kept_checksums_failing_restores_and_records_nothing(self):
         # #2146 (fifth follow-up, pinned as it is): the kept folder's checksums (inside the step's try, before any

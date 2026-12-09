@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
 import uuid
 
@@ -505,8 +506,13 @@ def backups_and_restore(rig):
         except Exception as error:  # noqa: BLE001 - the listing unread: listing_before_restore None
             listing = None
             rig.log("backups_and_restore: the data folder could not be listed before the restore (%s)" % error)
-        status, text = rig_module.restore_window(rig)
-        rig.log("restore (%d):\n%s" % (status, text))
+        try:
+            status, text = rig_module.restore_window(rig)
+        except (OSError, norns.RigError, subprocess.TimeoutExpired) as error:
+            # device.sh timed out or could not start, or the kept files refused (#2146): a stopped restore with
+            # no exit status, the error its text; the window may still be open, so expected.json keeps naming it
+            status, text = None, "device.sh restore did not finish (%s: %s)" % (type(error).__name__, error)
+        rig.log("restore (%s):\n%s" % (status, text))
         # the reads after the restore are guarded (#2146): one that raises leaves its value unread (None), so
         # #1385 and #1389 are still judged from what the step holds, #1389 NOT YET where it needs the read
         try:
@@ -517,6 +523,12 @@ def backups_and_restore(rig):
         if left == [] or (left is None and status == 0):
             # device.sh restore exits 0 only once the kept folder is renamed back: closed, even if unread
             rig.set_aside_window(None)
+        if status is None:
+            said = ("backups_and_restore: %s; %s" % (text, "no kept folder is left, so the window is closed: rerun "
+                    "`step backups_and_restore` for #1389" if left == [] else "the window may still be open. Way "
+                    "out: `step restore`, then rerun `step backups_and_restore` for #1389"))
+            print(said)
+            rig.log(said)
         try:
             sums_restored = section17.data_sums(rig)
         except Exception as error:  # noqa: BLE001 - the checksums unread: sums_restored None, NOT YET
