@@ -90,4 +90,6 @@ After installing, restart norns from its own menu: SYSTEM > RESTART. Strata's en
 
 ## License
 
-Strata is released under the MIT License; see [LICENSE](LICENSE).
+Strata is released under the MIT + NO CLAUDE License (MITNC-1.0, SPDX `LicenseRef-MITNC-1.0`); see [LICENSE](LICENSE). It covers every version of Strata, including the releases up to 4.0.0, which were first published under the MIT License.
+
+One part is not Strata's to license: `tab.save` and `tab.load` in `test/norns_stubs.lua` are ported from norns and stay under the GPL-3.0.
